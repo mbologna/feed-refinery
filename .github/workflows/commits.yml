@@ -8,12 +8,21 @@ name: Commits
 "on":
   pull_request:
 
+<<<<<<< before updating
 # contents: the shared commits workflow asks for contents: read, and GitHub
 # starts no run whose called job asks for more than the caller grants.
+=======
+# contents: the commit check clones the history, which a private repository
+# allows only with the token.
+>>>>>>> after updating
 permissions:
   contents: read
   pull-requests: read
 
 jobs:
   commits:
+<<<<<<< before updating
     uses: mbologna/.github/.github/workflows/commits.yml@79683238e18472a0b4f68dfbf596783e5e36fc15 # main
+=======
+    uses: mbologna/.github/.github/workflows/commits.yml@a3c72d5835a4634fd90416f79abf930e49d1d96b # main
+>>>>>>> after updating
