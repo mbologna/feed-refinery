@@ -109,6 +109,19 @@ def test_stories_leave_after_the_window_and_unlisted_stories_are_dropped():
     assert list(state.stories) == ["2"]
 
 
+def test_a_feed_whose_query_failed_keeps_its_stories_past_the_window():
+    state = State()
+    feed = Feed("f.xml", "F", "front_page", window_hours=2)
+    update(state, [feed], {"f.xml": [story(1)]}, NOW)
+    update(state, [feed], {"f.xml": None}, NOW + 3 * HOUR)
+    assert list(state.feeds["f.xml"]) == ["1"] and list(state.stories) == ["1"]
+    assert state.feeds_ok == {"f.xml": NOW}  # when the query last answered
+    update(state, [feed], {"f.xml": []}, NOW + 4 * HOUR)
+    assert state.feeds["f.xml"] == {} and state.feeds_ok == {"f.xml": NOW + 4 * HOUR}
+    update(state, [], {}, NOW + 5 * HOUR)
+    assert state.feeds_ok == {}
+
+
 def test_max_items_keeps_listed_stories_before_newer_unlisted_ones():
     state = State()
     feed = Feed("f.xml", "F", "front_page", max_items=2)
@@ -904,15 +917,18 @@ def test_full_text_and_plain_feeds_fetch_their_own_way():
 def test_a_state_older_than_the_previous_version_starts_empty(tmp_path, capsys):
     path = tmp_path / "state.json"
     path.write_bytes(
-        State(feeds={"f.xml": {"1": NOW}}).to_json().replace(f'"version":{VERSION}'.encode(), b'"version":6')
+        State(feeds={"f.xml": {"1": NOW}}).to_json().replace(f'"version":{VERSION}'.encode(), b'"version":7')
     )
     assert load(str(path)) == State()
-    assert "state version 6" in capsys.readouterr().err
+    assert "state version 7" in capsys.readouterr().err
 
 
-def test_version_7_previews_load_with_their_content_unknown():
-    entry = RssEntry(item(1), NOW, Preview(description="D", content="<p>A.</p>"))
-    current = rss_state(entry).to_json()
-    assert State.from_json(current).rss["news.xml"].items["https://news.example/1"].preview.content == "<p>A.</p>"
-    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":7').replace(b',"content":"<p>A.</p>"', b"")
-    assert State.from_json(old).rss["news.xml"].items["https://news.example/1"].preview == Preview(description="D")
+def test_version_8_feeds_load_as_answered_when_they_last_listed_a_story():
+    state = State(stories={"1": Entry(story(1))}, feeds={"f.xml": {"1": NOW - HOUR, "2": NOW}, "g.xml": {}})
+    state.feeds_ok = {"f.xml": NOW + HOUR}
+    current = state.to_json()
+    assert State.from_json(current).feeds_ok == {"f.xml": NOW + HOUR}
+    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":8').replace(
+        b',"feeds_ok":{"f.xml":', b',"x":{"f.xml":'
+    )
+    assert State.from_json(old).feeds_ok == {"f.xml": NOW}

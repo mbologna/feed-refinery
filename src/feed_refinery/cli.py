@@ -18,7 +18,8 @@ from .feed import last_build_date, plural, render_digest, render_feed, render_rs
 from .page import render_page
 
 IMAGE_RATE_FLOOR = 0.3  # below this share of items with an image, something is blocking or broken
-RSS_MAX_AGE = 3 * 3600  # an RSS feed is not ok while one of its sources last answered longer ago than this
+# A feed is not ok while its query (HN) or one of its sources (RSS) last answered longer ago than this.
+MAX_AGE = 3 * 3600
 
 
 def feed_url(page_url: str, file: str) -> str:
@@ -80,25 +81,45 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
             responses[url] = source.fetch_stories(url)
         return responses[url]
 
-    ranked = source.fetch_ranked_ids() if any(f.ranked for f in feeds) else []
-    results = {}
+    # A failed request leaves out what it was for, and the build goes on: a
+    # feed whose query fails keeps the stories it held (state.update), and a
+    # digest's day stays due for the next run.
+    ranked: list[int] | Exception = []
+    if any(f.ranked for f in feeds):
+        try:
+            ranked = source.fetch_ranked_ids()
+        except Exception as e:
+            ranked = e
+    results: dict[str, list[source.Story] | None] = {}
     for feed in feeds:
-        if feed.ranked:
-            # In rank order, at most max_items: state.update relies on a
-            # feed's results fitting in it.
-            urls = source.ids_query_urls(ranked, feed.tags, source.count_filters(feed))
-            rank = {str(sid): n for n, sid in enumerate(ranked)}
-            matched = sorted((s for url in urls for s in stories(url)), key=lambda s: rank.get(s.id, len(rank)))
-            results[feed.file] = wanted(matched, feed.exclude_titles)[: feed.max_items]
-        else:
-            results[feed.file] = wanted(stories(source.query_url(feed, now)), feed.exclude_titles)
+        try:
+            if feed.ranked:
+                if isinstance(ranked, Exception):
+                    raise ranked
+                # In rank order, at most max_items: state.update relies on a
+                # feed's results fitting in it.
+                urls = source.ids_query_urls(ranked, feed.tags, source.count_filters(feed))
+                rank = {str(sid): n for n, sid in enumerate(ranked)}
+                matched = sorted((s for url in urls for s in stories(url)), key=lambda s: rank.get(s.id, len(rank)))
+                results[feed.file] = wanted(matched, feed.exclude_titles)[: feed.max_items]
+            else:
+                results[feed.file] = wanted(stories(source.query_url(feed, now)), feed.exclude_titles)
+        except Exception as e:
+            results[feed.file] = None
+            print(f"::warning::{feed.file}: {type(e).__name__}: {e}; the feed keeps its stories")
 
     # Stories a feed still holds but the API no longer lists for it (off the
-    # front page, unranked): refresh their counts, 100 per request.
-    listed = {s.id for found in results.values() for s in found}
+    # front page, unranked, or its query failed): refresh their counts, 100
+    # per request.
+    listed = {s.id for found in results.values() if found is not None for s in found}
     unlisted = sorted({sid for seen in current.feeds.values() for sid in seen} - listed)
     for url in source.ids_query_urls(unlisted, "story", []):
-        for story in stories(url):
+        try:
+            found = stories(url)
+        except Exception as e:
+            print(f"::warning::counts: {type(e).__name__}: {e}")
+            continue
+        for story in found:
             if story.id in current.stories:
                 state.merge_story(current, story)
     print(f"counts: refreshed {len(unlisted)} stories no longer listed")
@@ -107,7 +128,11 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
     for digest in conf.digests:
         for day in state.digest_days_due(current, digest, stamp):
             start = int(dt.datetime.combine(day, dt.time(), dt.UTC).timestamp())
-            day_stories = wanted(stories(source.day_query_url(start, start + 86400)), digest.exclude_titles)
+            try:
+                day_stories = wanted(stories(source.day_query_url(start, start + 86400)), digest.exclude_titles)
+            except Exception as e:
+                print(f"::warning::{digest.file}: {day.isoformat()}: {type(e).__name__}: {e}")
+                continue
             state.add_digest_day(current, digest, day, day_stories)
             print(f"{digest.file}: published {day.isoformat()}")
     state.update(current, feeds, results, stamp, conf.digests)
@@ -145,7 +170,14 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
         images = sum(1 for e, _ in items if e.preview and e.preview.image)
         excerpts = sum(1 for e, _ in items if (e.preview and e.preview.description) or e.story.text)
         print(f"{feed.file}: {len(items)} items, {images} with an image, {excerpts} with an excerpt")
-        health["feeds"][feed.file] = {"items": len(items), "images": images, "excerpts": excerpts}
+        last_ok = current.feeds_ok.get(feed.file)
+        health["feeds"][feed.file] = {
+            "items": len(items),
+            "images": images,
+            "excerpts": excerpts,
+            "ok": last_ok is not None and stamp - last_ok <= MAX_AGE,
+            "last_ok": last_ok,
+        }
         if len(items) >= 10 and images < IMAGE_RATE_FLOOR * len(items):
             # A GitHub Actions annotation: shows on the run's summary page.
             print(f"::warning::{feed.file}: only {images} of {len(items)} items have an image")
@@ -175,7 +207,7 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
             "items": len(rss_entries),
             "images": images,
             "excerpts": excerpts,
-            "ok": last_ok is not None and stamp - last_ok <= RSS_MAX_AGE,
+            "ok": last_ok is not None and stamp - last_ok <= MAX_AGE,
             "last_ok": last_ok,
             "sources_failed": failing,
         }
@@ -249,7 +281,7 @@ def quiet_build(config_path: Path, output_dir: Path, page_url: str, previous: st
         return 1
     health = json.loads((output_dir / HEALTH_NAME).read_text(encoding="utf-8"))
     items = sum(f.get("items", 0) for kind in ("feeds", "rss") for f in health.get(kind, {}).values())
-    stale = sum(1 for f in health.get("rss", {}).values() if not f.get("ok"))
+    stale = sum(1 for kind in ("feeds", "rss") for f in health.get(kind, {}).values() if not f.get("ok"))
     counts = [
         plural(len(health.get("feeds", {})), "HN feed"),
         plural(len(health.get("digests", {})), "digest"),

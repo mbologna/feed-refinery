@@ -404,7 +404,7 @@ function healthLine(kind, file) {
     "span",
     { class: "health" },
     parts.join(" · "),
-    kind === "rss" && !h.ok ? el("span", { class: "badge bad" }, "stale") : null,
+    h.ok === false ? el("span", { class: "badge bad" }, "stale") : null,
     h.sources_failed?.length
       ? el(
           "span",

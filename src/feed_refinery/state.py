@@ -25,11 +25,11 @@ from .preview import Preview
 from .rss import Fetched, Item, Selection, canonical_link, dedup_key, keep, select
 from .source import Story
 
-# 8 added the previews' content; a version 7 file loads with it unknown,
-# which reads the pages of the full_text feeds' items again. An older file
-# starts an empty state, which fetches every preview again.
-VERSION = 8
-READABLE = (7, 8)
+# 9 added when each HN feed's query last answered; a version 8 file loads
+# with it as of the file's newest first-listed time. An older file starts an
+# empty state, which fetches every preview again.
+VERSION = 9
+READABLE = (8, 9)
 MAX_ATTEMPTS = 3  # preview fetches per story before giving up on it
 COMMENT_INTERVAL = 2 * 3600  # how often a listed story's top comment is looked up again
 RETRY_STATUSES = {408, 429}  # client errors worth another try; other 4xx won't change
@@ -117,6 +117,8 @@ class State:
     digests: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # RSS feed file -> its sources and items.
     rss: dict[str, RssFeed] = field(default_factory=dict)
+    # Feed file -> Unix time its query last answered: a feed whose query fails keeps its stories meanwhile.
+    feeds_ok: dict[str, int] = field(default_factory=dict)
 
     def to_json(self) -> bytes:
         data = {
@@ -132,6 +134,7 @@ class State:
                 for sid, e in self.stories.items()
             },
             "feeds": self.feeds,
+            "feeds_ok": self.feeds_ok,
             "digests": self.digests,
             "rss": {
                 file: {
@@ -178,9 +181,13 @@ class State:
                 f: {day: [str(sid) for sid in ids] for day, ids in days.items()} for f, days in data["digests"].items()
             }
             rss = {file: _rss_feed(feed) for file, feed in data["rss"].items()}
+            if version >= 9:
+                feeds_ok = {f: int(t) for f, t in data["feeds_ok"].items()}
+            else:  # each feed's query answered when it last listed a story
+                feeds_ok = {f: max(seen.values()) for f, seen in feeds.items() if seen}
         except (AttributeError, KeyError, TypeError) as e:
             raise ValueError(f"malformed state: {e!r}") from e
-        return cls(stories, feeds, digests, rss)
+        return cls(stories, feeds, digests, rss, feeds_ok)
 
 
 def _preview(data: dict | None) -> Preview | None:
@@ -253,9 +260,17 @@ def add_digest_day(state: State, digest: Digest, day: dt.date, stories: list[Sto
 
 
 def update(
-    state: State, feeds: list[Feed], results: dict[str, list[Story]], now: int, digests: Sequence[Digest] = ()
+    state: State,
+    feeds: list[Feed],
+    results: Mapping[str, list[Story] | None],
+    now: int,
+    digests: Sequence[Digest] = (),
 ) -> None:
-    """Merge this run's stories into the state, then drop what no feed or digest keeps."""
+    """Merge this run's stories into the state, then drop what no feed or digest keeps.
+
+    A feed whose result is None, as its query failed, keeps the stories it
+    held, however old, until a query answers again.
+    """
     for feed in feeds:
         cutoff = now - feed.window_hours * 3600
         # A feed with no history (new, or the state was lost) dates its first
@@ -264,14 +279,17 @@ def update(
         # they already have doesn't make them new again.
         fresh = feed.file not in state.feeds
         seen = state.feeds.setdefault(feed.file, {})
-        for story in results[feed.file]:
+        found = results[feed.file]
+        if found is not None:
+            state.feeds_ok[feed.file] = now
+        for story in found or []:
             merge_story(state, story)
             seen.setdefault(story.id, min(now, story.created) if fresh else now)
         # A story the source still returns stays, however old: Algolia's
         # front_page tag can list stories posted days ago, and dropping one
         # while it is still listed would add it back on the next run. The
         # window times out only the stories that no longer match.
-        current = {story.id for story in results[feed.file]}
+        current = set(seen) if found is None else {story.id for story in found}
         kept = [
             sid
             for sid, t in seen.items()
@@ -289,6 +307,7 @@ def update(
 
     configured = {f.file for f in feeds}
     state.feeds = {f: seen for f, seen in state.feeds.items() if f in configured}
+    state.feeds_ok = {f: t for f, t in state.feeds_ok.items() if f in configured}
     today = utc_day(now)
     kept_days = {}
     for digest in digests:
