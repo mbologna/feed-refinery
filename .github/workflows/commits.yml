@@ -8,8 +8,8 @@ name: Commits
 "on":
   pull_request:
 
-# contents: the shared commits workflow asks for contents: read, and GitHub
-# starts no run whose called job asks for more than the caller grants.
+# contents: the commit check clones the history, which a private repository
+# allows only with the token.
 permissions:
   contents: read
   pull-requests: read
