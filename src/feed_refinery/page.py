@@ -4,20 +4,8 @@ from __future__ import annotations
 
 from html import escape
 
-from .config import Digest, Feed, Rss
+from .config import FILTERS, Digest, Feed, Rss
 from .feed import domain, plural
-
-FILTERS = (
-    "include_categories",
-    "exclude_categories",
-    "include_sections",
-    "exclude_sections",
-    "exclude_authors",
-    "include_titles",
-    "exclude_titles",
-    "include_links",
-    "exclude_links",
-)
 
 
 def describe(feed: Feed | Digest | Rss) -> str:

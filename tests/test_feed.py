@@ -482,10 +482,11 @@ def test_page_describes_rss_feeds():
         ("https://www.newssite.example/feed",),
         exclude_categories=frozenset({"bits", "peanuts"}),
         exclude_titles=(re.compile("x"),),
+        exclude_text=(re.compile("sponsored"),),
     )
     assert (
         describe(filtered)
-        == "items from newssite.example, filtered by 3 rules, with images and excerpts, up to 100 items"
+        == "items from newssite.example, filtered by 4 rules, with images and excerpts, up to 100 items"
     )
     merged = Rss(
         "n.xml",
