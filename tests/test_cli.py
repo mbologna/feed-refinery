@@ -86,16 +86,16 @@ def test_build_writes_every_feed_and_reuses_the_state(tmp_path, web, capsys):
     # One request per distinct query, one per page.
     assert sum(r.startswith(API) for r in web.requests) == 2
 
-    # The next run reads the published state: nothing is fetched again,
-    # and the 403 is not retried.
+    # The next run in the same directory reads the state the last one left
+    # there: nothing is fetched again, and the 403 is not retried.
     web.requests.clear()
-    web.routes[PAGE + "state.json"] = lambda: FakeResponse((out / "state.json").read_bytes(), "application/json")
-    assert build(config, tmp_path / "next") == 0
-    assert [r for r in web.requests if not r.startswith(API)] == [PAGE + "state.json"]
+    assert build(config, out) == 0
+    assert not [r for r in web.requests if not r.startswith(API)]
     log = capsys.readouterr().out
+    assert "previous state" not in log
     assert "previews: fetched 0 new, 0 failed" in log
     assert "top comments: looked up 0, 0 failed" in log  # checked less than COMMENT_INTERVAL ago
-    state = json.loads((tmp_path / "next" / "state.json").read_bytes())
+    state = json.loads((out / "state.json").read_bytes())
     assert set(state["stories"]) == {"1", "2", "3"}
 
 
@@ -188,11 +188,11 @@ def test_digest_publishes_due_days_once(tmp_path, web, capsys):
     assert "digest.xml: published" in capsys.readouterr().out
 
     web.requests.clear()
-    web.routes[PAGE + "state.json"] = lambda: FakeResponse((out / "state.json").read_bytes(), "application/json")
-    assert build(config, tmp_path / "again") == 0
+    again = tmp_path / "again"
+    assert build(config, again, "--previous-state", str(out / "state.json")) == 0
     assert not [r for r in web.requests if r.startswith(API)]  # frozen: never asked again
     assert "previews: fetched 0 new" in capsys.readouterr().out
-    assert "digest.xml" in (tmp_path / "again" / "index.html").read_text()
+    assert "digest.xml" in (again / "index.html").read_text()
 
 
 PAYWALLED = '<script type="application/ld+json">{"isAccessibleForFree": false}</script>'

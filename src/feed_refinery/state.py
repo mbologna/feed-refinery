@@ -1,8 +1,9 @@
 """What the previous run published: each story or item with its preview, and when each feed first saw it.
 
-The state travels with the site. Each run reads state.json from the published
-site and deploys the updated copy next to the feeds, so it needs no commits
-and no cache. Losing it only costs fetching the previews again.
+Each run reads the previous state.json (from Workers KV, or the output
+directory a self-hosted build keeps) and writes the updated copy next to the
+feeds, so it needs no commits and no cache. Losing it only costs fetching the
+previews again.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import datetime as dt
 import json
 import sys
 import urllib.error
-import urllib.request
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
@@ -19,7 +19,6 @@ from functools import partial
 from itertools import islice
 from pathlib import Path
 
-from . import USER_AGENT
 from .comments import Comment
 from .config import Digest, Feed, Rss
 from .preview import Preview
@@ -223,17 +222,11 @@ def _rss_feed(data: dict, version: int) -> RssFeed:
 
 
 def load(source: str) -> State:
-    """The state at a URL or path; empty when source is empty, missing or unreadable."""
+    """The state at a path; empty when source is empty, missing or unreadable."""
     if not source:
         return State()
     try:
-        if source.startswith(("http://", "https://")):
-            req = urllib.request.Request(source, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=30) as r:  # nosec B310 # http(s) only, checked above
-                raw = r.read()
-        else:
-            raw = Path(source).read_bytes()
-        return State.from_json(raw)
+        return State.from_json(Path(source).read_bytes())
     except (OSError, ValueError) as e:
         print(f"previous state {source}: {e}; starting empty", file=sys.stderr)
         return State()

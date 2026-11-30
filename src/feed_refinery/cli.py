@@ -314,8 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--page-url", default=PAGE_URL, help="where the site is published")
     b.add_argument(
         "--previous-state",
-        help="URL or path of the previous state.json; an empty string starts fresh "
-        "(default: state.json under --page-url)",
+        help="path of the previous state.json; an empty string starts fresh (default: state.json in --output-dir)",
     )
     b.add_argument("--quiet", action="store_true", help="print totals only, for a public log: no feed, source or URL")
 
@@ -340,11 +339,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "build":
-            # The Pages CDN caches state.json for 10 minutes and ignores query
-            # strings, so a run that starts within 10 minutes of a deploy reads
-            # the state before it. That costs refetching the previews and top
-            # comments of the stories the newer run added, nothing more.
-            default = feed_url(args.page_url, STATE_NAME)
+            default = str(args.output_dir / STATE_NAME)
             previous = default if args.previous_state is None else args.previous_state
             if args.quiet:
                 return quiet_build(args.config, args.output_dir, args.page_url, previous, now)

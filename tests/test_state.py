@@ -4,7 +4,6 @@ import urllib.error
 from dataclasses import replace
 
 import pytest
-from conftest import FakeResponse
 
 from feed_refinery.comments import Comment
 from feed_refinery.config import Digest, Feed, Rss
@@ -175,18 +174,14 @@ def test_malformed_state_is_rejected(raw):
         State.from_json(raw)
 
 
-def test_load_from_a_path_url_or_nothing(tmp_path, web, capsys):
+def test_load_from_a_path_or_nothing(tmp_path, capsys):
     good = State(feeds={"f.xml": {}})
     path = tmp_path / "state.json"
     path.write_bytes(good.to_json())
     assert load(str(path)) == good
 
-    web.routes["https://site.example/state.json"] = lambda: FakeResponse(good.to_json())
-    assert load("https://site.example/state.json") == good
-
     assert load("") == State()
-    web.status("https://site.example/missing.json", 404)
-    assert load("https://site.example/missing.json") == State()
+    assert load(str(tmp_path / "missing.json")) == State()
     path.write_bytes(b"garbage")
     assert load(str(path)) == State()
     assert "starting empty" in capsys.readouterr().err

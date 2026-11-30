@@ -226,7 +226,7 @@ The script needs Python 3.15 or later (uv, below, downloads it if the machine ha
 ```sh
 curl -o feeds.toml https://raw.githubusercontent.com/mbologna/feed-refinery/main/examples/feeds.toml
 uvx --from git+https://github.com/mbologna/feed-refinery feed-refinery build \
-  --output-dir public --page-url https://feeds.example.com/ --previous-state public/state.json
+  --output-dir public --page-url https://feeds.example.com/
 ```
 
 From a clone, `uv run feed-refinery build` takes the same options. The `build` options:
@@ -234,16 +234,16 @@ From a clone, `uv run feed-refinery build` takes the same options. The `build` o
 - `--config`: the feed list (default `feeds.toml`);
 - `--output-dir`: where to write the feeds, `index.html`, `health.json`, `state.json` and the icons (default `public`);
 - `--page-url`: the URL the folder is served from, used for the links in the feeds and on the index page (default: this site's address);
-- `--previous-state`: the previous run's `state.json`, as a path or URL. Without the option the build fetches `state.json` from `--page-url`; an empty string starts fresh;
+- `--previous-state`: the previous run's `state.json` (default: the one in `--output-dir`); an empty string starts fresh;
 - `--quiet`: print totals only, with no feed, source or URL even in an error, for a public log of a private list.
 
-Keep the output directory between runs and point `--previous-state` at the `state.json` inside it: the build reads it before writing the new one. The digest's frozen days, the fetched previews, the time each feed first listed a story and each RSS source's validators all live there. A missing or unreadable file starts an empty state, as on the first run, so every preview is fetched again.
+Keep the output directory between runs: the build reads the `state.json` inside it before writing the new one. The digest's frozen days, the fetched previews, the time each feed first listed a story and each RSS source's validators all live there. A missing or unreadable file starts an empty state, as on the first run, so every preview is fetched again.
 
 Serve the folder with any static web server, such as nginx, Caddy or `python3 -m http.server`. The published site rebuilds every 30 minutes, at :07 and :37, from the directory that holds `feeds.toml`:
 
 ```cron
 # Every 30 minutes, at :07 and :37
-7,37 * * * *  cd /srv/feeds && uvx --from git+https://github.com/mbologna/feed-refinery feed-refinery build --output-dir /var/www/feeds --page-url https://feeds.example.com/ --previous-state /var/www/feeds/state.json
+7,37 * * * *  cd /srv/feeds && uvx --from git+https://github.com/mbologna/feed-refinery feed-refinery build --output-dir /var/www/feeds --page-url https://feeds.example.com/
 ```
 
 Give cron the full path to `uvx` if its `PATH` does not include it. `feed-refinery check --page-url https://feeds.example.com/`, run from the same directory, exits with status 1 when a configured feed is missing or was built more than 3 hours ago (`--max-age-hours`). `feed-refinery check-config feeds.toml` exits with status 2 and the build's message when the file wouldn't build.
