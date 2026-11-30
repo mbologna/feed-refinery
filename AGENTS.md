@@ -11,7 +11,7 @@ Notes for coding agents working in this repository. [README.md](README.md) cover
 
 `config.py` validates every table. `rss.select` filters a feed's items (`rss.verdict` names the rule that drops one) and merges the copies of each story; `state.py` merges each run's results into `state.json`, which the build keeps in Workers KV with the feeds, and fetches previews (`preview.py`) with one set of retry rules for both kinds. `feed.py` renders the documents, `page.py` the index, `cli.py` runs a build and writes `health.json`; `kv.py` publishes a build to Workers KV, writing only what changed.
 
-The web editor lives in `src/feed_refinery/site/editor/`: plain HTML, CSS and JavaScript, no build step. `worker.js` runs Pyodide with the feed-refinery wheel and `bridge.py`, which validates with `config.parse`, edits with tomlkit and previews with `rss.parse` and `rss.select`, so the browser runs the build's code. CI publishes the folder at `/editor/` with the wheel and `requirements.txt`; `feed-refinery build` copies only the files directly in `site/`.
+The web editor lives in `src/feed_refinery/site/editor/`: plain HTML, CSS and JavaScript, no build step. `worker.js` runs Pyodide with the feed-refinery wheel and `bridge.py`, which validates with `config.parse`, edits with tomlkit and previews with `rss.parse` (or `rss.parse_json`), `rss.labelled` and `rss.select`, so the browser runs the build's code. CI publishes the folder at `/editor/` with the wheel and `requirements.txt`; `feed-refinery build` copies only the files directly in `site/`.
 
 ## Constraints
 

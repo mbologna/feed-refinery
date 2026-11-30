@@ -2,7 +2,7 @@
 
 The same validation, filters and merging as a build: load() and apply()
 check feeds.toml with config.parse, preview() runs a feed's sources through
-rss.parse and rss.select. apply() edits with tomlkit, which keeps the
+rss.parse (or rss.parse_json), rss.labelled and rss.select. apply() edits with tomlkit, which keeps the
 file's comments and layout.
 """
 
