@@ -1,14 +1,14 @@
 # Copier's record of this project's template answers. Don't edit by hand:
 # `copier update` (or Renovate's copier manager) reads it to apply
 # template changes.
-_commit: v1.5.0
+_commit: v1.5.1
 _src_path: https://github.com/mbologna/python-app-template.git
 author: Michele Bologna
 changelog_releases: true
 codecov: false
 coverage_fail_under: 95
-description: 'Refines RSS feeds: Hacker News feeds with each story''s image, excerpt and
-    top comment, and any RSS, Atom or JSON source filtered, merged and enriched'
+description: 'Refines RSS feeds: Hacker News feeds with each story''s image, excerpt
+    and top comment, and any RSS, Atom or JSON source filtered, merged and enriched'
 forge: github
 kind: package
 license: MIT
