@@ -80,7 +80,7 @@ def site(tmp_path_factory):
 
 
 class GitHub:
-    """The REST and GraphQL answers the editor needs, and the requests it made."""
+    """The REST answers the editor needs, and the requests it made."""
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, dict | None]] = []
@@ -105,14 +105,12 @@ class GitHub:
             ("PUT", "/repos/mbologna/feeds-config/contents/feeds.toml"): {"commit": {"sha": "abcdef1234"}},
             ("POST", "/repos/mbologna/feeds-config/pulls"): {
                 "number": 42,
-                "node_id": "PR_node",
                 "html_url": "https://github.com/mbologna/feed-refinery/pull/42",
             },
             ("GET", "/repos/mbologna/feeds-config/pulls/42"): {
                 "merged": True,
                 "state": "closed",
                 "merged_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)),
-                "merge_commit_sha": "merge1",
                 "head": {"sha": "abcdef1234"},
             },
             ("GET", "/repos/mbologna/feeds-config/commits/abcdef1234/check-runs"): {
@@ -146,8 +144,19 @@ def health(route) -> None:
     route.fulfill(json={"built": built, "feeds": {}, "digests": {}, "rss": {"newssite.xml": newssite}, "urls": urls})
 
 
+PUBLISHED = b"""<?xml version='1.0' encoding='utf-8'?><rss version="2.0"><channel><title>Front</title>
+<item><title>Story 1</title><link>https://example.com/1</link></item>
+<item><title>Story 2</title><link>https://example.com/2</link></item></channel></rss>"""
+
+
 def test_edit_news_sites_filters_preview_and_save(site):
     github = GitHub()
+    published: list[list[str]] = []
+
+    def feed(route) -> None:
+        published.append(parse_qs(urlsplit(route.request.url).query)["file"])
+        route.fulfill(status=200, body=PUBLISHED, headers={"Content-Type": "application/rss+xml"})
+
     relay = {"up": False, "requests": []}
 
     def fetch(route) -> None:
@@ -165,6 +174,7 @@ def test_edit_news_sites_filters_preview_and_save(site):
         context.route("https://api.github.com/**", github.answer)
         context.route("**/editor/fetch?*", fetch)
         context.route("**/editor/health", health)
+        context.route("**/editor/feed?*", feed)
         page = context.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -174,6 +184,16 @@ def test_edit_news_sites_filters_preview_and_save(site):
         expect = sync_api.expect
         expect(page.locator("#runtime")).to_have_text("Python ready", timeout=BOOT)
         expect(page.locator("#who")).to_have_text("Signed in as tester")
+
+        # A Hacker News feed shows what's published, fetched once however often the form renders.
+        page.get_by_role("button", name="Hacker News: front page").click()
+        expect(page.locator("#preview-body")).to_contain_text("2 items in frontpage.xml")
+        chip = page.get_by_role("textbox", name="Exclude titles: new entry")
+        chip.fill("^Launch HN")
+        chip.press("Enter")
+        page.get_by_role("button", name="Remove ^Launch HN from exclude titles").click()
+        expect(page.locator("#preview-body")).to_contain_text("2 items in frontpage.xml")
+        assert published == [["frontpage.xml"]]
 
         page.get_by_role("button", name="News Site: articles").click()
         expect(page.locator(".feed-button[aria-current=true]")).to_contain_text("96 items")
@@ -201,6 +221,16 @@ def test_edit_news_sites_filters_preview_and_save(site):
         entry.fill("^Perché")
         entry.press("Enter")
         expect(page.locator("[data-count=published]")).to_have_text("5")
+
+        # The Show filter lists the rows it names.
+        page.locator("#show").select_option("published")
+        expect(page.locator("#preview-result tr[data-state]:visible")).to_have_count(5)
+        page.locator("#show").select_option("all")
+
+        # An emptied Website goes back to its default, rather than a site = "" the build rejects.
+        website = page.get_by_label("Website")
+        website.fill("https://www.newssite.example/")
+        website.fill("")
 
         expect(page.locator("#review")).to_be_enabled()
         page.locator("#review").click()

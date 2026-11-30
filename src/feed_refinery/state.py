@@ -1,8 +1,9 @@
 """What the previous run published: each story or item with its preview, and when each feed first saw it.
 
-The state travels with the site. Each run reads state.json from the published
-site and deploys the updated copy next to the feeds, so it needs no commits
-and no cache. Losing it only costs fetching the previews again.
+Each run reads the previous state.json (from Workers KV, or the output
+directory a self-hosted build keeps) and writes the updated copy next to the
+feeds, so it needs no commits and no cache. Losing it only costs fetching the
+previews again.
 """
 
 from __future__ import annotations
@@ -11,35 +12,24 @@ import datetime as dt
 import json
 import sys
 import urllib.error
-import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from itertools import islice
 from pathlib import Path
 
-from . import USER_AGENT
 from .comments import Comment
 from .config import Digest, Feed, Rss
 from .preview import Preview
 from .rss import Fetched, Item, Selection, canonical_link, dedup_key, keep, select
 from .source import Story
 
-# 2 added the rss section; a version 1 file loads with it empty. 3 added the
-# items' hn_points and hn_checked, the previews' paywalled and the feeds'
-# filters; a version 2 file loads with them unknown. 4 added the items' and
-# the previews' words; a version 3 file loads with them unknown. 5 reads the
-# previews again: their excerpts and words took in the related-article cards
-# after a page's article, so a version 4 file loads with the previews' words
-# unknown, which fetches each page again, a few a build. 6 added the stories'
-# words; a version 5 file loads with them unknown. 7 tries a failed recount
-# again, as it does a failed first fetch, so a version 6 file loads with the
-# previews' words of 0, which a failed recount left, unknown. 8 added the
-# previews' content; a version 7 file loads with it unknown, which reads the
-# pages of the full_text feeds' items again.
-VERSION = 8
-READABLE = (1, 2, 3, 4, 5, 6, 7, 8)
+# 9 added when each HN feed's query last answered; a version 8 file loads
+# with it as of the file's newest first-listed time. An older file starts an
+# empty state, which fetches every preview again.
+VERSION = 9
+READABLE = (8, 9)
 MAX_ATTEMPTS = 3  # preview fetches per story before giving up on it
 COMMENT_INTERVAL = 2 * 3600  # how often a listed story's top comment is looked up again
 RETRY_STATUSES = {408, 429}  # client errors worth another try; other 4xx won't change
@@ -127,6 +117,8 @@ class State:
     digests: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     # RSS feed file -> its sources and items.
     rss: dict[str, RssFeed] = field(default_factory=dict)
+    # Feed file -> Unix time its query last answered: a feed whose query fails keeps its stories meanwhile.
+    feeds_ok: dict[str, int] = field(default_factory=dict)
 
     def to_json(self) -> bytes:
         data = {
@@ -142,6 +134,7 @@ class State:
                 for sid, e in self.stories.items()
             },
             "feeds": self.feeds,
+            "feeds_ok": self.feeds_ok,
             "digests": self.digests,
             "rss": {
                 file: {
@@ -176,35 +169,32 @@ class State:
             stories = {
                 sid: Entry(
                     story=Story(**e["story"]),
-                    preview=_preview(e["preview"], version),
+                    preview=_preview(e["preview"]),
                     attempts=int(e["attempts"]),
-                    # Added after the first release: absent from older state files.
-                    comment=Comment(**e["comment"]) if e.get("comment") else None,
-                    comment_checked=int(e.get("comment_checked", 0)),
+                    comment=Comment(**e["comment"]) if e["comment"] else None,
+                    comment_checked=int(e["comment_checked"]),
                 )
                 for sid, e in data["stories"].items()
             }
             feeds = {f: {sid: int(t) for sid, t in seen.items()} for f, seen in data["feeds"].items()}
-            # Added with the digests: absent from older state files.
             digests = {
-                f: {day: [str(sid) for sid in ids] for day, ids in days.items()}
-                for f, days in data.get("digests", {}).items()
+                f: {day: [str(sid) for sid in ids] for day, ids in days.items()} for f, days in data["digests"].items()
             }
-            # Version 2: absent from version 1 files, which had no RSS feeds.
-            rss = {file: _rss_feed(feed, version) for file, feed in data.get("rss", {}).items()}
+            rss = {file: _rss_feed(feed) for file, feed in data["rss"].items()}
+            if version >= 9:
+                feeds_ok = {f: int(t) for f, t in data["feeds_ok"].items()}
+            else:  # each feed's query answered when it last listed a story
+                feeds_ok = {f: max(seen.values()) for f, seen in feeds.items() if seen}
         except (AttributeError, KeyError, TypeError) as e:
             raise ValueError(f"malformed state: {e!r}") from e
-        return cls(stories, feeds, digests, rss)
+        return cls(stories, feeds, digests, rss, feeds_ok)
 
 
-def _preview(data: dict | None, version: int) -> Preview | None:
-    if data is None:
-        return None
-    preview = Preview(**data)
-    return replace(preview, words=None) if version < 5 or (version < 7 and preview.words == 0) else preview
+def _preview(data: dict | None) -> Preview | None:
+    return None if data is None else Preview(**data)
 
 
-def _rss_feed(data: dict, version: int) -> RssFeed:
+def _rss_feed(data: dict) -> RssFeed:
     sources = {url: Source(**s) for url, s in data["sources"].items()}
     items = {}
     for key, e in data["items"].items():
@@ -212,28 +202,21 @@ def _rss_feed(data: dict, version: int) -> RssFeed:
         items[key] = RssEntry(
             item=Item(**{**fields, "categories": tuple(fields["categories"])}),
             first_seen=int(e["first_seen"]),
-            preview=_preview(e["preview"], version),
+            preview=_preview(e["preview"]),
             attempts=int(e["attempts"]),
             from_sources=[str(s) for s in e["from_sources"]],
-            # Version 3: absent from version 2 files.
-            hn_points=None if e.get("hn_points") is None else int(e["hn_points"]),
-            hn_checked=int(e.get("hn_checked", 0)),
+            hn_points=None if e["hn_points"] is None else int(e["hn_points"]),
+            hn_checked=int(e["hn_checked"]),
         )
-    return RssFeed(sources, items, str(data.get("filters", "")))  # filters: version 3
+    return RssFeed(sources, items, str(data["filters"]))
 
 
 def load(source: str) -> State:
-    """The state at a URL or path; empty when source is empty, missing or unreadable."""
+    """The state at a path; empty when source is empty, missing or unreadable."""
     if not source:
         return State()
     try:
-        if source.startswith(("http://", "https://")):
-            req = urllib.request.Request(source, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=30) as r:  # nosec B310 # http(s) only, checked above
-                raw = r.read()
-        else:
-            raw = Path(source).read_bytes()
-        return State.from_json(raw)
+        return State.from_json(Path(source).read_bytes())
     except (OSError, ValueError) as e:
         print(f"previous state {source}: {e}; starting empty", file=sys.stderr)
         return State()
@@ -277,9 +260,17 @@ def add_digest_day(state: State, digest: Digest, day: dt.date, stories: list[Sto
 
 
 def update(
-    state: State, feeds: list[Feed], results: dict[str, list[Story]], now: int, digests: Sequence[Digest] = ()
+    state: State,
+    feeds: list[Feed],
+    results: Mapping[str, list[Story] | None],
+    now: int,
+    digests: Sequence[Digest] = (),
 ) -> None:
-    """Merge this run's stories into the state, then drop what no feed or digest keeps."""
+    """Merge this run's stories into the state, then drop what no feed or digest keeps.
+
+    A feed whose result is None, as its query failed, keeps the stories it
+    held, however old, until a query answers again.
+    """
     for feed in feeds:
         cutoff = now - feed.window_hours * 3600
         # A feed with no history (new, or the state was lost) dates its first
@@ -288,14 +279,17 @@ def update(
         # they already have doesn't make them new again.
         fresh = feed.file not in state.feeds
         seen = state.feeds.setdefault(feed.file, {})
-        for story in results[feed.file]:
+        found = results[feed.file]
+        if found is not None:
+            state.feeds_ok[feed.file] = now
+        for story in found or []:
             merge_story(state, story)
             seen.setdefault(story.id, min(now, story.created) if fresh else now)
         # A story the source still returns stays, however old: Algolia's
         # front_page tag can list stories posted days ago, and dropping one
         # while it is still listed would add it back on the next run. The
         # window times out only the stories that no longer match.
-        current = {story.id for story in results[feed.file]}
+        current = set(seen) if found is None else {story.id for story in found}
         kept = [
             sid
             for sid, t in seen.items()
@@ -313,6 +307,7 @@ def update(
 
     configured = {f.file for f in feeds}
     state.feeds = {f: seen for f, seen in state.feeds.items() if f in configured}
+    state.feeds_ok = {f: t for f, t in state.feeds_ok.items() if f in configured}
     today = utc_day(now)
     kept_days = {}
     for digest in digests:
@@ -385,32 +380,43 @@ def _merge(feed: Rss, items: dict[str, RssEntry], listed: list[tuple[str, list[I
     return chosen
 
 
+def _outcomes[K, R](calls: Mapping[K, Callable[[], R]], workers: int) -> Iterator[tuple[K, R | Exception]]:
+    """Run the calls on a thread pool, and yield each one's key with its result, or the exception it raised.
+
+    Any exception, not only network ones: one odd page or lookup must not
+    break every feed. The item keeps its title and links either way.
+    """
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(call): key for key, call in calls.items()}
+        for future in as_completed(futures):
+            try:
+                outcome: R | Exception = future.result()
+            except Exception as e:
+                outcome = e
+            yield futures[future], outcome
+
+
+def _error(e: Exception) -> str:
+    return f"{type(e).__name__}: {e}"
+
+
 def _fetch_all(todo: dict[str, list], fetch, workers: int) -> tuple[int, list[tuple[str, str]]]:
     """Fetch each URL's preview once, for every entry (story or RSS item) that wants it."""
     fetched, failed = 0, []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch, url): url for url in todo}
-        for future in as_completed(futures):
-            url = futures[future]
-            entries = todo[url]
-            try:
-                result = future.result()
-            # Any error, not only network ones: one odd page must not break
-            # every feed. The item keeps its title and links either way.
-            except Exception as e:
-                permanent = (
-                    isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code not in RETRY_STATUSES
-                )
-                for entry in entries:
-                    entry.attempts = MAX_ATTEMPTS if permanent else entry.attempts + 1
-                    if entry.preview is not None and entry.attempts >= MAX_ATTEMPTS:
-                        # A recount that keeps failing: keep the preview, counted as having no words.
-                        entry.preview = replace(entry.preview, words=0)
-                failed.append((url, f"{type(e).__name__}: {e}"))
-                continue
-            for entry in entries:
-                entry.preview, entry.attempts = result, 0
-            fetched += 1
+    for url, result in _outcomes({url: partial(fetch, url) for url in todo}, workers):
+        if isinstance(result, Exception):
+            e = result
+            permanent = isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code not in RETRY_STATUSES
+            for entry in todo[url]:
+                entry.attempts = MAX_ATTEMPTS if permanent else entry.attempts + 1
+                if entry.preview is not None and entry.attempts >= MAX_ATTEMPTS:
+                    # A recount that keeps failing: keep the preview, counted as having no words.
+                    entry.preview = replace(entry.preview, words=0)
+            failed.append((url, _error(e)))
+            continue
+        for entry in todo[url]:
+            entry.preview, entry.attempts = result, 0
+        fetched += 1
     return fetched, failed
 
 
@@ -498,17 +504,13 @@ def fetch_comments(
         if sid in listed and e.story.comments and now - e.comment_checked >= COMMENT_INTERVAL
     ]
     fetched, failed = 0, []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch, e.story.id): e for e in todo}
-        for future in as_completed(futures):
-            entry = futures[future]
-            try:
-                entry.comment = future.result()
-            except Exception as e:  # as in fetch_previews: one bad item must not break the feeds
-                failed.append((entry.story.comments_url, f"{type(e).__name__}: {e}"))
-                continue
-            entry.comment_checked = now
-            fetched += 1
+    for sid, result in _outcomes({e.story.id: partial(fetch, e.story.id) for e in todo}, workers):
+        entry = state.stories[sid]
+        if isinstance(result, Exception):
+            failed.append((entry.story.comments_url, _error(result)))
+            continue
+        entry.comment, entry.comment_checked = result, now
+        fetched += 1
     return fetched, failed
 
 
@@ -547,18 +549,13 @@ def check_hacker_news(
             ):
                 todo.append((link, entry))
     looked_up, failed = 0, []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(lookup, link, _hn_form): (link, entry) for link, entry in todo}
-        for future in as_completed(futures):
-            link, entry = futures[future]
-            try:
-                points = future.result()
-            except Exception as e:  # as in fetch_previews: one bad lookup must not break the feeds
-                failed.append((link, f"{type(e).__name__}: {e}"))
-                continue
-            entry.hn_points = max(entry.hn_points or 0, points)
-            entry.hn_checked = now
-            looked_up += 1
+    for n, points in _outcomes({n: partial(lookup, link, _hn_form) for n, (link, _) in enumerate(todo)}, workers):
+        link, entry = todo[n]
+        if isinstance(points, Exception):
+            failed.append((link, _error(points)))
+            continue
+        entry.hn_points, entry.hn_checked = max(entry.hn_points or 0, points), now
+        looked_up += 1
     return looked_up, failed
 
 

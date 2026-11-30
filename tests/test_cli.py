@@ -73,7 +73,13 @@ def test_build_writes_every_feed_and_reuses_the_state(tmp_path, web, capsys):
     assert (out / "icon.png").read_bytes().startswith(b"\x89PNG")
     health = json.loads((out / "health.json").read_text())
     assert abs(health["built"] - now.timestamp()) < 60
-    assert health["feeds"]["best.xml"] == {"items": 2, "images": 1, "excerpts": 1}
+    assert health["feeds"]["best.xml"] == {
+        "items": 2,
+        "images": 1,
+        "excerpts": 1,
+        "ok": True,
+        "last_ok": health["built"],
+    }
     assert health["digests"] == {}
     assert "https://example.com/i.png" in front
     assert "Desc 1" in front
@@ -86,17 +92,70 @@ def test_build_writes_every_feed_and_reuses_the_state(tmp_path, web, capsys):
     # One request per distinct query, one per page.
     assert sum(r.startswith(API) for r in web.requests) == 2
 
-    # The next run reads the published state: nothing is fetched again,
-    # and the 403 is not retried.
+    # The next run in the same directory reads the state the last one left
+    # there: nothing is fetched again, and the 403 is not retried.
     web.requests.clear()
-    web.routes[PAGE + "state.json"] = lambda: FakeResponse((out / "state.json").read_bytes(), "application/json")
-    assert build(config, tmp_path / "next") == 0
-    assert [r for r in web.requests if not r.startswith(API)] == [PAGE + "state.json"]
+    assert build(config, out) == 0
+    assert not [r for r in web.requests if not r.startswith(API)]
     log = capsys.readouterr().out
+    assert "previous state" not in log
     assert "previews: fetched 0 new, 0 failed" in log
     assert "top comments: looked up 0, 0 failed" in log  # checked less than COMMENT_INTERVAL ago
-    state = json.loads((tmp_path / "next" / "state.json").read_bytes())
+    state = json.loads((out / "state.json").read_bytes())
     assert set(state["stories"]) == {"1", "2", "3"}
+
+
+def test_a_failed_hn_query_keeps_the_feeds_stories_and_the_build_goes_on(tmp_path, web, capsys):
+    now = dt.datetime.now(dt.UTC)
+    config = setup(tmp_path, web, now)
+    config.write_text(CONFIG + '[[rss]]\nfile = "news.xml"\ntitle = "News"\nsource = "https://n.example/feed"\n')
+    web.feed("https://n.example/feed", rss_doc("https://n.example/1"))
+    web.html("https://n.example/1", OG.format(n=1))
+    out = tmp_path / "public"
+    assert build(config, out, "--previous-state", "") == 0
+    answered = json.loads((out / "health.json").read_text())["built"]
+    capsys.readouterr()
+
+    # Algolia down: the HN feeds keep what they held, the RSS feed refreshes.
+    web.error(API + "search?", TimeoutError("slow"))
+    web.error(API + "search_by_date?", TimeoutError("slow"))
+    web.feed("https://n.example/feed", rss_doc("https://n.example/1", "https://n.example/2"))
+    web.html("https://n.example/2", OG.format(n=2))
+    assert build(config, out) == 0
+    assert guids(out / "frontpage.xml") == ["2", "1"]
+    assert guids(out / "best.xml") == ["1", "3"]
+    health = json.loads((out / "health.json").read_text())
+    # Still ok: a feed is stale only once its query has failed for MAX_AGE.
+    assert [health["feeds"][f]["ok"] for f in ("frontpage.xml", "best.xml")] == [True, True]
+    assert health["feeds"]["best.xml"]["last_ok"] == answered
+    assert health["rss"]["news.xml"]["items"] == 2
+    log = capsys.readouterr().out
+    assert "::warning::best.xml: TimeoutError: slow; the feed keeps its stories" in log
+    assert "::warning::counts: TimeoutError: slow" in log
+
+    state = json.loads((out / "state.json").read_text())
+    state["feeds_ok"] = dict.fromkeys(state["feeds_ok"], answered - cli.MAX_AGE - 60)
+    (out / "state.json").write_text(json.dumps(state))
+    assert build(config, out, "--quiet") == 0
+    assert capsys.readouterr().out.startswith("built 2 HN feeds, 0 digests, 1 RSS feed: 6 items, 2 stale\n")
+
+
+def test_failed_ranking_and_digest_queries_leave_them_for_the_next_run(tmp_path, web, capsys):
+    config = tmp_path / "feeds.toml"
+    config.write_text(
+        '[[feed]]\nfile = "top.xml"\ntitle = "Top"\ntags = "story"\nranked = true\n'
+        '[[digest]]\nfile = "digest.xml"\ntitle = "Daily"\ndays = 2\n'
+    )
+    web.error(FIREBASE + "topstories.json", TimeoutError("slow"))
+    web.error(API + "search?", TimeoutError("slow"))
+    out = tmp_path / "out"
+    assert build(config, out, "--previous-state", "") == 0
+    assert guids(out / "top.xml") == []
+    health = json.loads((out / "health.json").read_text())
+    assert health["feeds"]["top.xml"]["ok"] is False and health["digests"]["digest.xml"] == {"days": 0}
+    log = capsys.readouterr().out
+    assert "::warning::top.xml: TimeoutError: slow" in log
+    assert "::warning::digest.xml: " in log and "published" not in log
 
 
 def test_build_rejects_a_bad_config(tmp_path, capsys):
@@ -188,11 +247,11 @@ def test_digest_publishes_due_days_once(tmp_path, web, capsys):
     assert "digest.xml: published" in capsys.readouterr().out
 
     web.requests.clear()
-    web.routes[PAGE + "state.json"] = lambda: FakeResponse((out / "state.json").read_bytes(), "application/json")
-    assert build(config, tmp_path / "again") == 0
+    again = tmp_path / "again"
+    assert build(config, again, "--previous-state", str(out / "state.json")) == 0
     assert not [r for r in web.requests if r.startswith(API)]  # frozen: never asked again
     assert "previews: fetched 0 new" in capsys.readouterr().out
-    assert "digest.xml" in (tmp_path / "again" / "index.html").read_text()
+    assert "digest.xml" in (again / "index.html").read_text()
 
 
 PAYWALLED = '<script type="application/ld+json">{"isAccessibleForFree": false}</script>'

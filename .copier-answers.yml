@@ -6,7 +6,7 @@ _src_path: https://github.com/mbologna/python-app-template.git
 author: Michele Bologna
 changelog_releases: true
 codecov: false
-coverage_fail_under: 95
+coverage_fail_under: 99
 description: 'Refines RSS feeds: Hacker News feeds with each story''s image, excerpt
     and top comment, and any RSS, Atom or JSON source filtered, merged and enriched'
 forge: github

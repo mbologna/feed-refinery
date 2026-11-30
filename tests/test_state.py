@@ -4,7 +4,6 @@ import urllib.error
 from dataclasses import replace
 
 import pytest
-from conftest import FakeResponse
 
 from feed_refinery.comments import Comment
 from feed_refinery.config import Digest, Feed, Rss
@@ -110,6 +109,19 @@ def test_stories_leave_after_the_window_and_unlisted_stories_are_dropped():
     assert list(state.stories) == ["2"]
 
 
+def test_a_feed_whose_query_failed_keeps_its_stories_past_the_window():
+    state = State()
+    feed = Feed("f.xml", "F", "front_page", window_hours=2)
+    update(state, [feed], {"f.xml": [story(1)]}, NOW)
+    update(state, [feed], {"f.xml": None}, NOW + 3 * HOUR)
+    assert list(state.feeds["f.xml"]) == ["1"] and list(state.stories) == ["1"]
+    assert state.feeds_ok == {"f.xml": NOW}  # when the query last answered
+    update(state, [feed], {"f.xml": []}, NOW + 4 * HOUR)
+    assert state.feeds["f.xml"] == {} and state.feeds_ok == {"f.xml": NOW + 4 * HOUR}
+    update(state, [], {}, NOW + 5 * HOUR)
+    assert state.feeds_ok == {}
+
+
 def test_max_items_keeps_listed_stories_before_newer_unlisted_ones():
     state = State()
     feed = Feed("f.xml", "F", "front_page", max_items=2)
@@ -164,10 +176,11 @@ def test_round_trip():
         b"not json",
         b"[]",
         b'{"version": 99}',
-        b'{"version": 1}',
-        b'{"version": 2, "stories": {}, "feeds": {}, "rss": {"r.xml": {"sources": {}}}}',
-        b'{"version": 2, "stories": {}, "feeds": {}, "rss": {"r.xml": {"sources": {"u": {"etag": 1, "x": 2}}, "items": {}}}}',
-        b'{"version": 1, "stories": {"1": {"story": {}}}, "feeds": {}}',
+        b'{"version": 6, "stories": {}, "feeds": {}, "digests": {}, "rss": {}}',
+        b'{"version": 8}',
+        b'{"version": 8, "stories": {}, "feeds": {}, "digests": {}, "rss": {"r.xml": {"sources": {}}}}',
+        b'{"version": 8, "stories": {}, "feeds": {}, "digests": {}, "rss": {"r.xml": {"sources": {"u": {"x": 2}}}}}',
+        b'{"version": 8, "stories": {"1": {"story": {}}}, "feeds": {}, "digests": {}, "rss": {}}',
     ],
 )
 def test_malformed_state_is_rejected(raw):
@@ -175,18 +188,14 @@ def test_malformed_state_is_rejected(raw):
         State.from_json(raw)
 
 
-def test_load_from_a_path_url_or_nothing(tmp_path, web, capsys):
+def test_load_from_a_path_or_nothing(tmp_path, capsys):
     good = State(feeds={"f.xml": {}})
     path = tmp_path / "state.json"
     path.write_bytes(good.to_json())
     assert load(str(path)) == good
 
-    web.routes["https://site.example/state.json"] = lambda: FakeResponse(good.to_json())
-    assert load("https://site.example/state.json") == good
-
     assert load("") == State()
-    web.status("https://site.example/missing.json", 404)
-    assert load("https://site.example/missing.json") == State()
+    assert load(str(tmp_path / "missing.json")) == State()
     path.write_bytes(b"garbage")
     assert load(str(path)) == State()
     assert "starting empty" in capsys.readouterr().err
@@ -301,12 +310,6 @@ def test_rate_limits_are_retried():
     assert state.stories["1"].attempts == 1
 
 
-def test_state_files_from_before_top_comments_still_load():
-    old = b'{"version":1,"stories":{"1":{"story":{"id":"1","title":"T","url":null,"points":1,"comments":0,"created":0,"author":"a","text":""},"preview":null,"attempts":0}},"feeds":{}}'
-    entry = State.from_json(old).stories["1"]
-    assert (entry.comment, entry.comment_checked) == (None, 0)
-
-
 def test_fetch_comments_looks_up_listed_stories_with_comments_at_most_every_interval():
     state = State(
         stories={
@@ -364,11 +367,9 @@ def test_published_days_are_frozen_and_old_ones_pruned():
     assert state.digests == {} and state.stories == {}
 
 
-def test_digests_survive_a_round_trip_and_older_files_load():
+def test_digests_survive_a_round_trip():
     state = State(stories={"1": Entry(story(1))}, digests={"digest.xml": {"2026-11-18": ["1"]}})
     assert State.from_json(state.to_json()) == state
-    old = b'{"version":1,"stories":{},"feeds":{}}'
-    assert State.from_json(old).digests == {}
 
 
 # RSS feeds
@@ -610,21 +611,6 @@ def test_rss_round_trip():
     assert State.from_json(state.to_json()) == state
 
 
-def test_version_1_state_loads_with_no_rss_feeds_and_keeps_the_rest():
-    old = (
-        b'{"version":1,"stories":{"1":{"story":{"id":"1","title":"T","url":"https://e.example/","points":5,'
-        b'"comments":0,"created":0,"author":"a","text":""},"preview":{"image":"https://e.example/i.png",'
-        b'"description":"D","site_name":null},"attempts":0,"comment":null,"comment_checked":7}},'
-        b'"feeds":{"f.xml":{"1":100}},"digests":{"d.xml":{"2026-11-18":["1"]}}}'
-    )
-    state = State.from_json(old)
-    assert state.rss == {}
-    assert state.stories["1"].preview == Preview("https://e.example/i.png", "D", None)
-    assert state.stories["1"].comment_checked == 7
-    assert state.feeds == {"f.xml": {"1": 100}} and state.digests == {"d.xml": {"2026-11-18": ["1"]}}
-    assert f'"version":{VERSION}'.encode() in state.to_json()
-
-
 def rss_state(*entries, file="news.xml"):
     return State(rss={file: RssFeed({}, {e.item.link or e.item.guid: e for e in entries})})
 
@@ -724,56 +710,6 @@ def test_rss_state_keeps_hn_lookups_and_never_the_item_text():
     assert b"the whole description" not in raw and b'"text"' not in raw
     loaded = State.from_json(raw)
     assert loaded.rss["news.xml"].items["https://news.example/1"] == entry
-
-
-def test_version_2_rss_items_load_with_hn_and_paywall_unknown():
-    old = (
-        b'{"version":2,"stories":{},"feeds":{},"digests":{},"rss":{"r.xml":{"sources":{},"items":{'
-        b'"https://news.example/1":{"item":{"guid":"g","link":"https://news.example/1","title":"T","published":1,'
-        b'"categories":[],"author":"","summary":"","image":null},"first_seen":5,'
-        b'"preview":{"image":null,"description":"D","site_name":null},"attempts":0,"from_sources":[]}}}}}'
-    )
-    entry = State.from_json(old).rss["r.xml"].items["https://news.example/1"]
-    assert (entry.hn_points, entry.hn_checked, entry.preview.paywalled) == (None, 0, None)
-
-
-def test_version_3_items_and_previews_load_with_their_words_unknown():
-    old = (
-        b'{"version":3,"stories":{"1":{"story":{"id":"1","title":"T","url":null,"points":1,"comments":0,'
-        b'"created":0,"author":"","text":""},"preview":{"image":null,"description":"D","site_name":null,'
-        b'"paywalled":null},"attempts":0,"comment":null,"comment_checked":0}},"feeds":{},"digests":{},'
-        b'"rss":{"r.xml":{"sources":{},"items":{"https://news.example/1":{"item":{"guid":"g",'
-        b'"link":"https://news.example/1","title":"T","published":1,"categories":[],"author":"","summary":"",'
-        b'"image":null},"first_seen":5,"preview":null,"attempts":0,"from_sources":[],"hn_points":null,'
-        b'"hn_checked":0}},"filters":""}}}'
-    )
-    state = State.from_json(old)
-    assert state.stories["1"].preview.words is None
-    assert state.rss["r.xml"].items["https://news.example/1"].words is None
-
-
-def test_version_4_previews_load_with_their_words_unknown_so_their_pages_are_read_again():
-    entry = RssEntry(item(1, words=900), NOW, Preview(description="D", words=1200))
-    current = rss_state(entry).to_json()
-    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":4')
-    loaded = State.from_json(old).rss["news.xml"].items["https://news.example/1"]
-    assert (loaded.item.words, loaded.preview.description, loaded.preview.words) == (900, "D", None)
-    assert State.from_json(current).rss["news.xml"].items["https://news.example/1"].preview.words == 1200
-
-
-def test_version_5_stories_load_with_their_words_unknown():
-    current = State(stories={"1": Entry(story(1, url=None, words=1))}).to_json()
-    assert State.from_json(current).stories["1"].story.words == 1
-    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":5').replace(b',"words":1', b"")
-    assert State.from_json(old).stories["1"].story == story(1, url=None)
-
-
-def test_version_6_previews_load_with_a_failed_recounts_words_unknown():
-    entry = RssEntry(item(1), NOW, Preview(description="D", words=0))
-    current = rss_state(entry).to_json()
-    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":6')
-    assert State.from_json(old).rss["news.xml"].items["https://news.example/1"].preview.words is None
-    assert State.from_json(current).rss["news.xml"].items["https://news.example/1"].preview.words == 0
 
 
 def test_an_items_content_that_fits_in_its_excerpt_may_be_a_teaser_so_its_page_is_read():
@@ -978,9 +914,21 @@ def test_full_text_and_plain_feeds_fetch_their_own_way():
     assert sorted(asked) == [False, True]
 
 
-def test_version_7_previews_load_with_their_content_unknown():
-    entry = RssEntry(item(1), NOW, Preview(description="D", content="<p>A.</p>"))
-    current = rss_state(entry).to_json()
-    assert State.from_json(current).rss["news.xml"].items["https://news.example/1"].preview.content == "<p>A.</p>"
-    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":7').replace(b',"content":"<p>A.</p>"', b"")
-    assert State.from_json(old).rss["news.xml"].items["https://news.example/1"].preview == Preview(description="D")
+def test_a_state_older_than_the_previous_version_starts_empty(tmp_path, capsys):
+    path = tmp_path / "state.json"
+    path.write_bytes(
+        State(feeds={"f.xml": {"1": NOW}}).to_json().replace(f'"version":{VERSION}'.encode(), b'"version":7')
+    )
+    assert load(str(path)) == State()
+    assert "state version 7" in capsys.readouterr().err
+
+
+def test_version_8_feeds_load_as_answered_when_they_last_listed_a_story():
+    state = State(stories={"1": Entry(story(1))}, feeds={"f.xml": {"1": NOW - HOUR, "2": NOW}, "g.xml": {}})
+    state.feeds_ok = {"f.xml": NOW + HOUR}
+    current = state.to_json()
+    assert State.from_json(current).feeds_ok == {"f.xml": NOW + HOUR}
+    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":8').replace(
+        b',"feeds_ok":{"f.xml":', b',"x":{"f.xml":'
+    )
+    assert State.from_json(old).feeds_ok == {"f.xml": NOW}

@@ -261,8 +261,6 @@ def test_a_text_posts_reading_time_is_its_whole_texts():
     assert "<p>●●● 10 min read</p>" in html
     assert "min read" not in item_html(Entry(story(url=None, text="ab " * 250, words=250), Preview()), CREATED)
     assert "min read" not in item_html(Entry(story(url=None, text="Short question?"), Preview()), CREATED)
-    # From a version 5 state, without a count: the excerpt's words, here all of them.
-    assert "min read" not in item_html(Entry(story(url=None, text="ab " * 250), Preview()), CREATED)
 
 
 def test_digest_entries_show_the_reading_time_after_their_excerpt():
@@ -482,10 +480,11 @@ def test_page_describes_rss_feeds():
         ("https://www.newssite.example/feed",),
         exclude_categories=frozenset({"bits", "peanuts"}),
         exclude_titles=(re.compile("x"),),
+        exclude_text=(re.compile("sponsored"),),
     )
     assert (
         describe(filtered)
-        == "items from newssite.example, filtered by 3 rules, with images and excerpts, up to 100 items"
+        == "items from newssite.example, filtered by 4 rules, with images and excerpts, up to 100 items"
     )
     merged = Rss(
         "n.xml",

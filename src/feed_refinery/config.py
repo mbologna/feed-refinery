@@ -185,7 +185,8 @@ REQUIRED = ("file", "title", "tags")
 FLAGS = ("ranked", "exclude_paywalled")
 URLS = ("site", "icon")  # optional on every kind of table
 KNOWN = {f.name for f in fields(Feed)}
-NUMBERS = KNOWN - set(REQUIRED) - set(FLAGS) - {"exclude_titles"} - set(URLS)
+MAX_FEED_ITEMS = 1000  # Algolia's hitsPerPage ceiling
+MAX_WINDOW_HOURS = 365 * 24
 DIGEST_KNOWN = {f.name for f in fields(Digest)}
 
 
@@ -194,6 +195,41 @@ def _check_file(where: str, file: object, used: list[str]) -> None:
         raise ConfigError(f"{where}: file must be a lowercase name ending in .xml, not {file!r}")
     if file in used:
         raise ConfigError(f"{where}: {file} is already used by another feed")
+
+
+def _whole(where: str, key: str, value: object, low: int, high: int | None = None) -> None:
+    # bool is an int subclass: reject it explicitly.
+    if not isinstance(value, int) or isinstance(value, bool) or value < low or (high is not None and value > high):
+        bounds = f"from {low} to {high}" if high is not None else f"of at least {low}"
+        raise ConfigError(f"{where}: {key} must be a whole number {bounds}")
+
+
+def _parse_feed(where: str, table: dict, used: list[str]) -> Feed:
+    unknown = set(table) - KNOWN
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys: {', '.join(sorted(unknown))}")
+    missing = [k for k in REQUIRED if k not in table]
+    if missing:
+        raise ConfigError(f"{where}: missing {', '.join(missing)}")
+    for key in REQUIRED:
+        if not isinstance(table[key], str) or not table[key].strip():
+            raise ConfigError(f"{where}: {key} must be a non-empty string")
+    for key, low, high in (
+        ("min_points", 0, None),
+        ("min_comments", 0, None),
+        ("window_hours", 1, MAX_WINDOW_HOURS),
+        ("max_items", 1, MAX_FEED_ITEMS),
+    ):
+        if key in table:
+            _whole(where, key, table[key], low, high)
+    for key in FLAGS:
+        if key in table and not isinstance(table[key], bool):
+            raise ConfigError(f"{where}: {key} must be true or false")
+    _check_file(where, table["file"], used)
+    _check_urls(where, table)
+    if "exclude_titles" in table:
+        table = {**table, "exclude_titles": _patterns(where, "exclude_titles", table["exclude_titles"])}
+    return Feed(**table)
 
 
 def _parse_digest(where: str, table: dict, used: list[str]) -> Digest:
@@ -206,9 +242,8 @@ def _parse_digest(where: str, table: dict, used: list[str]) -> Digest:
     if not isinstance(table["title"], str) or not table["title"].strip():
         raise ConfigError(f"{where}: title must be a non-empty string")
     for key, low, high in (("top", 1, 100), ("days", 1, 60), ("publish_hour", 0, 23)):
-        value = table.get(key)
-        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high):
-            raise ConfigError(f"{where}: {key} must be a whole number from {low} to {high}")
+        if key in table:
+            _whole(where, key, table[key], low, high)
     if "exclude_paywalled" in table and not isinstance(table["exclude_paywalled"], bool):
         raise ConfigError(f"{where}: exclude_paywalled must be true or false")
     _check_file(where, table["file"], used)
@@ -291,10 +326,8 @@ def _parse_rss(where: str, table: dict, used: list[str]) -> Rss:
         raise ConfigError(f"{where}: full_text needs enrich: the article comes from its page")
     for key, high in (("max_items", MAX_RSS_ITEMS), ("keep_days", MAX_KEEP_DAYS)):
         if key in table:
-            value = table[key]
-            if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= high:
-                raise ConfigError(f"{where}: {key} must be a whole number from 1 to {high}")
-            options[key] = value
+            _whole(where, key, table[key], 1, high)
+            options[key] = table[key]
     if "dedupe" in table:
         if table["dedupe"] not in DEDUPE:
             raise ConfigError(f"{where}: dedupe must be one of: {', '.join(repr(d) for d in DEDUPE)}")
@@ -354,34 +387,10 @@ def parse(text: str) -> Config:
     if not all(isinstance(t, list) for t in lists) or not any(lists):
         raise ConfigError("no [[feed]], [[digest]] or [[rss]] tables")
 
-    feeds: list[Feed] = []
+    feeds = []
     used: list[str] = []
     for n, table in enumerate(tables, 1):
-        where = f"feed #{n}"
-        unknown = set(table) - KNOWN
-        if unknown:
-            raise ConfigError(f"{where}: unknown keys: {', '.join(sorted(unknown))}")
-        missing = [k for k in REQUIRED if k not in table]
-        if missing:
-            raise ConfigError(f"{where}: missing {', '.join(missing)}")
-        for key in REQUIRED:
-            if not isinstance(table[key], str) or not table[key].strip():
-                raise ConfigError(f"{where}: {key} must be a non-empty string")
-        for key in NUMBERS:
-            value = table.get(key)
-            # bool is an int subclass: reject it explicitly.
-            if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
-                raise ConfigError(f"{where}: {key} must be a whole number of at least 0")
-        for key in FLAGS:
-            if key in table and not isinstance(table[key], bool):
-                raise ConfigError(f"{where}: {key} must be true or false")
-        _check_urls(where, table)
-        if "exclude_titles" in table:
-            table = {**table, "exclude_titles": _patterns(where, "exclude_titles", table["exclude_titles"])}
-        feed = Feed(**table)
-        _check_file(where, feed.file, used)
-        if feed.window_hours < 1 or feed.max_items < 1:
-            raise ConfigError(f"{where}: window_hours and max_items must be at least 1")
+        feed = _parse_feed(f"feed #{n}", table, used)
         feeds.append(feed)
         used.append(feed.file)
     digests = []
