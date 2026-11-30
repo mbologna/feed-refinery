@@ -75,15 +75,11 @@ def reading_minutes(words: int | None, preview: Preview | None, shown: str) -> i
 
 
 def story_reading_minutes(entry: Entry, shown: str) -> int | None:
-    """The linked article's reading time, or for a text post (Ask HN and the like) its whole text's.
-
-    A story from a version 5 state has no count of its text: its excerpt's
-    words stand in until the next build lists it again.
-    """
+    """The linked article's reading time, or for a text post (Ask HN and the like) its whole text's."""
     story = entry.story
     if story.url:
         return reading_minutes(entry.preview.words if entry.preview else None, entry.preview, shown)
-    return reading_minutes(story.words or len(story.text.split()), None, shown)
+    return reading_minutes(story.words, None, shown)
 
 
 def minutes_read(minutes: int | None) -> str | None:

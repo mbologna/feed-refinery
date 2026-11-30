@@ -15,7 +15,7 @@ The web editor lives in `src/feed_refinery/site/editor/`: plain HTML, CSS and Ja
 
 ## Constraints
 
-- `state.json` is versioned (`VERSION` in `state.py`). A change to its shape bumps the version and keeps `from_json` reading the older versions, so a deploy never drops the published state.
+- `state.json` is versioned (`VERSION` in `state.py`). A change to its shape bumps the version and keeps `from_json` reading the previous one (`READABLE`), so a deploy never drops the published state; drop the version before it from `READABLE` in the same change.
 - Tests never touch the network: `tests/conftest.py` swaps `urlopen` for canned responses. RSS fixtures live in `tests/fixtures/`.
 - Coverage must stay at or above `fail_under` in `pyproject.toml`.
 - **Never commit a personal feed list.** The real `feeds.toml` is private (mbologna/feeds-config: it shows what someone reads); this repository has only `examples/feeds.toml` and `tests/fixtures/feeds.toml`, with example or sample sites. The same goes for README examples, test data, commit messages and pull request text.

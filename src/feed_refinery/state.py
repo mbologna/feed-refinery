@@ -25,20 +25,11 @@ from .preview import Preview
 from .rss import Fetched, Item, Selection, canonical_link, dedup_key, keep, select
 from .source import Story
 
-# 2 added the rss section; a version 1 file loads with it empty. 3 added the
-# items' hn_points and hn_checked, the previews' paywalled and the feeds'
-# filters; a version 2 file loads with them unknown. 4 added the items' and
-# the previews' words; a version 3 file loads with them unknown. 5 reads the
-# previews again: their excerpts and words took in the related-article cards
-# after a page's article, so a version 4 file loads with the previews' words
-# unknown, which fetches each page again, a few a build. 6 added the stories'
-# words; a version 5 file loads with them unknown. 7 tries a failed recount
-# again, as it does a failed first fetch, so a version 6 file loads with the
-# previews' words of 0, which a failed recount left, unknown. 8 added the
-# previews' content; a version 7 file loads with it unknown, which reads the
-# pages of the full_text feeds' items again.
+# 8 added the previews' content; a version 7 file loads with it unknown,
+# which reads the pages of the full_text feeds' items again. An older file
+# starts an empty state, which fetches every preview again.
 VERSION = 8
-READABLE = (1, 2, 3, 4, 5, 6, 7, 8)
+READABLE = (7, 8)
 MAX_ATTEMPTS = 3  # preview fetches per story before giving up on it
 COMMENT_INTERVAL = 2 * 3600  # how often a listed story's top comment is looked up again
 RETRY_STATUSES = {408, 429}  # client errors worth another try; other 4xx won't change
@@ -175,35 +166,28 @@ class State:
             stories = {
                 sid: Entry(
                     story=Story(**e["story"]),
-                    preview=_preview(e["preview"], version),
+                    preview=_preview(e["preview"]),
                     attempts=int(e["attempts"]),
-                    # Added after the first release: absent from older state files.
-                    comment=Comment(**e["comment"]) if e.get("comment") else None,
-                    comment_checked=int(e.get("comment_checked", 0)),
+                    comment=Comment(**e["comment"]) if e["comment"] else None,
+                    comment_checked=int(e["comment_checked"]),
                 )
                 for sid, e in data["stories"].items()
             }
             feeds = {f: {sid: int(t) for sid, t in seen.items()} for f, seen in data["feeds"].items()}
-            # Added with the digests: absent from older state files.
             digests = {
-                f: {day: [str(sid) for sid in ids] for day, ids in days.items()}
-                for f, days in data.get("digests", {}).items()
+                f: {day: [str(sid) for sid in ids] for day, ids in days.items()} for f, days in data["digests"].items()
             }
-            # Version 2: absent from version 1 files, which had no RSS feeds.
-            rss = {file: _rss_feed(feed, version) for file, feed in data.get("rss", {}).items()}
+            rss = {file: _rss_feed(feed) for file, feed in data["rss"].items()}
         except (AttributeError, KeyError, TypeError) as e:
             raise ValueError(f"malformed state: {e!r}") from e
         return cls(stories, feeds, digests, rss)
 
 
-def _preview(data: dict | None, version: int) -> Preview | None:
-    if data is None:
-        return None
-    preview = Preview(**data)
-    return replace(preview, words=None) if version < 5 or (version < 7 and preview.words == 0) else preview
+def _preview(data: dict | None) -> Preview | None:
+    return None if data is None else Preview(**data)
 
 
-def _rss_feed(data: dict, version: int) -> RssFeed:
+def _rss_feed(data: dict) -> RssFeed:
     sources = {url: Source(**s) for url, s in data["sources"].items()}
     items = {}
     for key, e in data["items"].items():
@@ -211,14 +195,13 @@ def _rss_feed(data: dict, version: int) -> RssFeed:
         items[key] = RssEntry(
             item=Item(**{**fields, "categories": tuple(fields["categories"])}),
             first_seen=int(e["first_seen"]),
-            preview=_preview(e["preview"], version),
+            preview=_preview(e["preview"]),
             attempts=int(e["attempts"]),
             from_sources=[str(s) for s in e["from_sources"]],
-            # Version 3: absent from version 2 files.
-            hn_points=None if e.get("hn_points") is None else int(e["hn_points"]),
-            hn_checked=int(e.get("hn_checked", 0)),
+            hn_points=None if e["hn_points"] is None else int(e["hn_points"]),
+            hn_checked=int(e["hn_checked"]),
         )
-    return RssFeed(sources, items, str(data.get("filters", "")))  # filters: version 3
+    return RssFeed(sources, items, str(data["filters"]))
 
 
 def load(source: str) -> State:

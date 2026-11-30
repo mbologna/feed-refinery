@@ -261,8 +261,6 @@ def test_a_text_posts_reading_time_is_its_whole_texts():
     assert "<p>●●● 10 min read</p>" in html
     assert "min read" not in item_html(Entry(story(url=None, text="ab " * 250, words=250), Preview()), CREATED)
     assert "min read" not in item_html(Entry(story(url=None, text="Short question?"), Preview()), CREATED)
-    # From a version 5 state, without a count: the excerpt's words, here all of them.
-    assert "min read" not in item_html(Entry(story(url=None, text="ab " * 250), Preview()), CREATED)
 
 
 def test_digest_entries_show_the_reading_time_after_their_excerpt():
