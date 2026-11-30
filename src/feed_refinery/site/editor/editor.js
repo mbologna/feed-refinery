@@ -460,7 +460,7 @@ function renderList() {
 }
 
 function select(kind, entry) {
-  if (state.selected?.entry !== entry) state.bodies.clear();
+  if (state.selected?.entry !== entry) clearBodies();
   state.selected = { kind, entry };
   renderList();
   renderEditor();
@@ -823,19 +823,34 @@ function renderTester(entry) {
 
 // Hacker News feeds: the published items. A live preview is left for later.
 
+// Each published feed's text (null when it isn't published), fetched once
+// per PUBLISHED_TTL: every edit of the form renders it again.
+const published = new Map();
+const PUBLISHED_TTL = 5 * 60_000;
+
+function publishedFeed(file) {
+  const known = published.get(file);
+  if (known && Date.now() - known.at < PUBLISHED_TTL) return known.text;
+  const text = fromWorker(`${FEED}?file=${encodeURIComponent(file)}`)
+    .then((response) => (response.ok ? response.text() : null))
+    .catch(() => null);
+  published.set(file, { at: Date.now(), text });
+  return text;
+}
+
 async function renderPublished(entry) {
   const body = $("preview-body");
   $("preview").hidden = false;
   $("preview-title").textContent = "Published now";
   const file = entry.data.file;
   body.replaceChildren(el("p", { class: "hint" }, "Loading…"));
-  const response = await fromWorker(`${FEED}?file=${encodeURIComponent(file)}`).catch(() => null);
+  const text = await publishedFeed(file);
   if (state.selected?.entry !== entry) return;
-  if (!response?.ok) {
+  if (text === null) {
     body.replaceChildren(el("p", { class: "hint" }, "Not published yet."));
     return;
   }
-  const doc = new DOMParser().parseFromString(await response.text(), "application/xml");
+  const doc = new DOMParser().parseFromString(text, "application/xml");
   const items = [...doc.querySelectorAll("item")];
   body.replaceChildren(
     el("p", {}, `${plural(items.length, "item")} in ${file}. Changes show here after the next build.`),
@@ -894,6 +909,28 @@ async function fetchSource(url) {
     got = { error: `the relay didn't answer: ${error.message}` };
   }
   state.bodies.set(url, got);
+  previewCache.clear();
+}
+
+function clearBodies() {
+  state.bodies.clear();
+  previewCache.clear();
+}
+
+// Preview results by table, while the fetched bodies stay the same: an edit
+// renders the form, then refreshes the preview again once applied, and the
+// original table's preview changes only with the bodies.
+const previewCache = new Map();
+
+function previewOf(table) {
+  const key = JSON.stringify(table);
+  if (!previewCache.has(key)) {
+    if (previewCache.size >= 50) previewCache.clear(); // a long session's edits
+    const result = py("preview", { table, bodies: bodiesFor(table) });
+    previewCache.set(key, result);
+    result.catch(() => previewCache.delete(key));
+  }
+  return previewCache.get(key);
 }
 
 function bodiesFor(table) {
@@ -901,9 +938,7 @@ function bodiesFor(table) {
   for (const url of sourcesOf(table)) {
     const got = state.bodies.get(url);
     if (got)
-      bodies[url] = got.error
-        ? { error: got.error }
-        : { data: got.data.slice(0), content_type: got.content_type, url: got.url };
+      bodies[url] = got.error ? { error: got.error } : { data: got.data, content_type: got.content_type, url: got.url }; // postMessage copies it
   }
   return bodies;
 }
@@ -932,7 +967,7 @@ async function loadPreview(entry, button) {
   button.disabled = true;
   const result = $("preview-result");
   result.replaceChildren(el("p", { class: "hint" }, "Fetching…"));
-  state.bodies.clear();
+  clearBodies();
   const base = entry.origin == null ? null : state.base.rss[entry.origin];
   const urls = [...new Set([...sourcesOf(entry.data), ...sourcesOf(base)].filter(Boolean))];
   try {
@@ -940,7 +975,7 @@ async function loadPreview(entry, button) {
     state.relay = true;
     await refreshPreview();
   } catch (error) {
-    state.bodies.clear();
+    clearBodies();
     const unavailable = error instanceof RelayUnavailable;
     state.relay = !unavailable;
     result.replaceChildren(
@@ -967,10 +1002,7 @@ async function refreshPreview() {
   try {
     const missing = sourcesOf(entry.data).filter((url) => url && !state.bodies.has(url));
     await Promise.all(missing.map(fetchSource));
-    const [after, before] = await Promise.all([
-      py("preview", { table: entry.data, bodies: bodiesFor(entry.data) }),
-      base ? py("preview", { table: base, bodies: bodiesFor(base) }) : null,
-    ]);
+    const [after, before] = await Promise.all([previewOf(entry.data), base ? previewOf(base) : null]);
     if (run !== previews || state.selected?.entry !== entry) return;
     $("preview-result")?.replaceChildren(...renderResult(entry, after, before));
   } catch (error) {
