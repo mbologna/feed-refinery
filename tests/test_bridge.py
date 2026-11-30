@@ -272,7 +272,9 @@ def test_test_matches_regular_expressions_as_the_filters_do():
 
 
 def test_call_is_json_in_json_out_and_reads_bodies_from_files(tmp_path):
-    assert json.loads(bridge.call("check", json.dumps({"text": CONFIG}))) is None
+    assert json.loads(bridge.call("load", json.dumps({"text": CONFIG})))["error"] is None
+    with pytest.raises(ValueError, match="unknown call 'check'"):
+        bridge.call("check", json.dumps({"text": CONFIG}))
     path = tmp_path / "body"
     path.write_bytes(NEWS_SAMPLE)
     payload = {"table": newssite_table(), "bodies": {SOURCE: {"path": str(path)}}, "now": NOW}

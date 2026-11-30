@@ -197,6 +197,19 @@ def test_edit_news_sites_filters_preview_and_save(site):
 
         page.get_by_role("button", name="News Site: articles").click()
         expect(page.locator(".feed-button[aria-current=true]")).to_contain_text("96 items")
+
+        # A list emptied and filled again, which moves its key to the end, is no change.
+        categories = ["peanuts", "foto del giorno", "celebrity"]
+        changed = page.locator(".feed-button[aria-current=true] .badge.changed")
+        for value in categories:
+            page.get_by_role("button", name=f"Remove {value} from exclude categories").click()
+        expect(changed).to_have_count(1)
+        for value in categories:
+            entry = page.get_by_role("textbox", name="Exclude categories: new entry")
+            entry.fill(value)
+            entry.press("Enter")
+        expect(page.get_by_role("list", name="Exclude categories")).to_contain_text("celebrity")
+        expect(changed).to_have_count(0)
         expect(page.get_by_label("Subscription URL")).to_have_value("https://feeds.example/newssite.xml?token=t0k")
 
         # No relay yet: the editor says so, and editing still works.

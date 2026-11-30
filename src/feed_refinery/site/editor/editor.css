@@ -244,7 +244,7 @@ input[type="checkbox"] {
 .badge.bad {
   color: var(--bad);
 }
-.add {
+.new-table {
   display: flex;
   gap: 0.5rem;
   align-items: center;

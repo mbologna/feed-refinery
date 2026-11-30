@@ -320,11 +320,7 @@ def call(name: str, payload: str) -> str:
         for got in args["bodies"].values():
             if "path" in got:
                 got["body"] = Path(got.pop("path")).read_bytes()
-    functions: dict[str, Callable[..., Any]] = {
-        "load": load,
-        "apply": apply,
-        "preview": preview,
-        "check": check,
-        "test": test,
-    }
+    functions: dict[str, Callable[..., Any]] = {"load": load, "apply": apply, "preview": preview, "test": test}
+    if name not in functions:
+        raise ValueError(f"unknown call {name!r}")
     return json.dumps(functions[name](**args))

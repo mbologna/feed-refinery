@@ -178,7 +178,14 @@ function el(tag, props = {}, ...children) {
 }
 
 const clone = (value) => structuredClone(value);
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// JSON with every object's keys sorted: a key removed and added back moves to the end.
+const canonical = (value) =>
+  JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v,
+  );
+const same = (a, b) => canonical(a) === canonical(b);
 const fold = (text) => text.trim().toLocaleLowerCase();
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const sourcesOf = (table) =>
@@ -223,10 +230,14 @@ function problem(message) {
 const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
 const pending = new Map();
 let calls = 0;
+let settled = false; // Python is ready, or failed to load
 worker.onmessage = ({ data }) => {
   if (data.type === "status") $("runtime").textContent = data.text;
-  else if (data.type === "ready") $("runtime").textContent = "Python ready";
-  else if (data.type === "failed") {
+  else if (data.type === "ready") {
+    settled = true;
+    $("runtime").textContent = "Python ready";
+  } else if (data.type === "failed") {
+    settled = true;
     $("runtime").textContent = "Python failed to load";
     problem(`The editor's Python runtime didn't load: ${data.error}`);
   } else {
@@ -238,14 +249,14 @@ worker.onmessage = ({ data }) => {
 };
 
 worker.onerror = (event) => {
+  settled = true;
   $("runtime").textContent = "Python failed to load";
   problem(`The editor's Python worker didn't start: ${event.message || "blocked or missing"}`);
 };
-// A blocked WebAssembly compile or script leaves Pyodide waiting forever.
+// A blocked WebAssembly compile or script leaves Pyodide waiting forever,
+// perhaps before the worker reports any status.
 setTimeout(() => {
-  if ($("runtime").textContent.startsWith("Loading") || $("runtime").textContent.startsWith("Installing")) {
-    problem("Python hasn't loaded after two minutes: the browser console says what was blocked or failed.");
-  }
+  if (!settled) problem("Python hasn't loaded after two minutes: the browser console says what was blocked or failed.");
 }, 120_000);
 
 function py(name, args) {
@@ -302,7 +313,13 @@ async function signIn(token) {
   $("who").textContent = state.login ? `Signed in as ${state.login}` : "Signed in";
   $("account").hidden = false;
   $("sign-in").hidden = true;
-  await loadConfig();
+  // Signed in from here on: a failed load says so, rather than blaming the token.
+  try {
+    await loadConfig();
+  } catch (error) {
+    problem(`Loading ${CONFIG} failed: ${error.message}. Reload the page to try again.`);
+    return;
+  }
   $("app").hidden = false;
 }
 
@@ -801,7 +818,11 @@ function renderTester(entry) {
     for (const key of PATTERNS) {
       const patterns = entry.data[key] ?? [];
       if (!patterns.length) continue;
-      const tested = await py("test", { patterns, text });
+      const tested = await py("test", { patterns, text }).catch((error) => {
+        result.textContent = `The test failed: ${error.message}`;
+        return null;
+      });
+      if (!tested) return;
       tested.forEach(({ pattern, match, error }) => {
         const chip = chips.find((c) => c.dataset.key === key && c.dataset.value === pattern);
         chip?.classList.toggle("match", match);
@@ -882,8 +903,13 @@ class RelayUnavailable extends Error {
   }
 }
 
+// Bumped whenever the bodies are cleared, for another feed or a new fetch:
+// a fetch or preview started before then is dropped when it ends.
+let generation = 0;
+
 async function fetchSource(url) {
   if (state.bodies.has(url)) return;
+  const started = generation;
   let got;
   try {
     const response = await fetch(`${RELAY}?url=${encodeURIComponent(url)}`, {
@@ -908,6 +934,7 @@ async function fetchSource(url) {
     if (error instanceof RelayUnavailable) throw error;
     got = { error: `the relay didn't answer: ${error.message}` };
   }
+  if (started !== generation) return;
   state.bodies.set(url, got);
   previewCache.clear();
 }
@@ -915,6 +942,7 @@ async function fetchSource(url) {
 function clearBodies() {
   state.bodies.clear();
   previewCache.clear();
+  generation++;
 }
 
 // Preview results by table, while the fetched bodies stay the same: an edit
@@ -968,13 +996,16 @@ async function loadPreview(entry, button) {
   const result = $("preview-result");
   result.replaceChildren(el("p", { class: "hint" }, "Fetching…"));
   clearBodies();
+  const started = generation;
   const base = entry.origin == null ? null : state.base.rss[entry.origin];
   const urls = [...new Set([...sourcesOf(entry.data), ...sourcesOf(base)].filter(Boolean))];
   try {
     await Promise.all(urls.map(fetchSource));
+    if (started !== generation) return; // another feed was chosen meanwhile
     state.relay = true;
     await refreshPreview();
   } catch (error) {
+    if (started !== generation) return;
     clearBodies();
     const unavailable = error instanceof RelayUnavailable;
     state.relay = !unavailable;
@@ -1277,7 +1308,10 @@ function renderDiff(diff) {
 
 async function openSave() {
   // The edits of the last moments may not have been applied yet.
-  state.current = await py("apply", { text: state.original.text, edits: state.edits });
+  state.current = await py("apply", { text: state.original.text, edits: state.edits }).catch((error) => ({
+    error: error.message,
+    diff: "",
+  }));
   renderStatus();
   if (state.current.error || !state.current.diff) return;
   $("diff").replaceChildren(...renderDiff(state.current.diff));
