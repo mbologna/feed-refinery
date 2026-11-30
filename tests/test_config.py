@@ -42,7 +42,15 @@ def test_front_page_among_several_tags():
             "min_points must be a whole number",
         ),
         ('[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\nmax_items = true', "max_items must be a whole number"),
-        ('[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\nwindow_hours = 0', "must be at least 1"),
+        (
+            '[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\nwindow_hours = 0',
+            "window_hours must be a whole number from 1 to 8760",
+        ),
+        (
+            '[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\nmax_items = 1001',
+            "max_items must be a whole number from 1 to 1000",
+        ),
+        ('[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\nmin_comments = -1', "of at least 0"),
         ('[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\nranked = 1', "ranked must be true or false"),
         ('[[feed]]\nfile = "../a.xml"\ntitle = "A"\ntags = "story"', "file must be a lowercase name ending in .xml"),
         ('[[feed]]\nfile = "index.html"\ntitle = "A"\ntags = "story"', "file must be a lowercase name ending in .xml"),
