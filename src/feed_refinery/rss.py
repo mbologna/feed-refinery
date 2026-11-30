@@ -15,13 +15,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from typing import NamedTuple
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import feedparser
 
 from . import USER_AGENT
 from .config import JsonFields, Rss
-from .text import excerpt, holds_all, pixels, plain_paragraphs, plain_text, squash
+from .text import excerpt, holds_all, pixels, plain_paragraphs, plain_text, squash, web_url
 
 TIMEOUT = 30
 RETRY_DELAY = 2  # seconds before the one retry after a network error
@@ -176,7 +176,7 @@ def parse_json(body: bytes, base: str, fields: JsonFields) -> list[Item]:
     for entry in entries:
         title = _at(entry, fields.title)
         link = _at(entry, fields.link)
-        if not isinstance(title, str) or not isinstance(link, str) or not (link := _web(link, base) or ""):
+        if not isinstance(title, str) or not isinstance(link, str) or not (link := web_url(link, base) or ""):
             continue
         title = squash(plain_text(title))
         if not title:
@@ -195,18 +195,11 @@ def parse_json(body: bytes, base: str, fields: JsonFields) -> list[Item]:
                 categories=(),
                 author=squash(author) if isinstance(author, str) else "",
                 summary=excerpt(prose),
-                image=_web(image, link) if isinstance(image, str) else None,
+                image=web_url(image, link) if isinstance(image, str) else None,
                 text=text,
             )
         )
     return items
-
-
-def _web(url: str | None, base: str) -> str | None:
-    if not url:
-        return None
-    url = urljoin(base, url.strip())
-    return url if urlsplit(url).scheme in ("http", "https") else None
 
 
 class _FirstImage(HTMLParser):
@@ -238,11 +231,11 @@ def _image(entry, html: str, base: str) -> str | None:
     ]
     candidates.append(_first_image(html) if html else None)
     candidates += [m.get("url") for m in entry.get("media_thumbnail", [])]
-    return next((u for u in (_web(c, base) for c in candidates) if u), None)
+    return next((u for u in (web_url(c, base) for c in candidates) if u), None)
 
 
 def _item(entry, base: str) -> Item | None:
-    link = _web(entry.get("link"), base)
+    link = web_url(entry.get("link"), base)
     guid = (entry.get("id") or "").strip() or link
     if not guid:
         return None  # nothing to tell it apart by

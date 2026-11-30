@@ -10,10 +10,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from html import escape, unescape
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 from . import USER_AGENT
-from .text import EXCERPT_LIMIT, PARAGRAPH, excerpt, pixels, squash
+from .text import EXCERPT_LIMIT, PARAGRAPH, excerpt, pixels, squash, web_url
 
 MAX_BYTES = 512 * 1024  # the <head> comes first; no need for the whole page
 FULL_MAX_BYTES = 4 * 1024 * 1024  # but the article may end further on
@@ -167,11 +167,11 @@ class _PageParser(HTMLParser):
         elif tag in ARTICLE_INLINE and self.open_tags:  # text outside the blocks is left out
             if tag != "a":
                 self._open(tag)
-            elif href := _web(self.base_url, dict(attrs).get("href")):
+            elif href := web_url(dict(attrs).get("href"), self.base_url):
                 self._open("a", f' href="{escape(href)}"')
         elif tag == "br" and self.open_tags:
             self.block.append("<br>")
-        elif tag == "img" and (src := _web(self.base_url, _image(attrs))):
+        elif tag == "img" and (src := web_url(_image(attrs), self.base_url)):
             img = f'<img src="{escape(src)}" alt="">'
             if self.open_tags:
                 self.block.append(img)
@@ -263,14 +263,6 @@ def _image(attrs: list[tuple[str, str | None]]) -> str | None:
     return src if src and all(s >= IMAGE_MIN for s in sizes) else None
 
 
-def _web(base_url: str, url: str | None) -> str | None:
-    """url resolved against base_url when that gives an http or https URL; else None (javascript:, mailto: and the like)."""
-    if not url:
-        return None
-    resolved = urljoin(base_url, url.strip())
-    return resolved if urlsplit(resolved).scheme in ("http", "https") else None
-
-
 def _keep(paragraphs: list[str], text: str) -> None:
     if len(text) >= (LATER_MIN if paragraphs else PARAGRAPH_MIN) and sum(map(len, paragraphs)) < EXCERPT_LIMIT:
         paragraphs.append(text)
@@ -330,7 +322,7 @@ def parse_preview(html: str, base_url: str, full_text: bool = False) -> Preview:
 
     # The first image that resolves to a web URL: skip data: and javascript: ones.
     declared = [meta[k] for k in IMAGE_KEYS if k in meta] + [parser.content_image or ""]
-    image = next((u for u in (_web(base_url, u) for u in declared) if u), None)
+    image = next((u for u in (web_url(u, base_url) for u in declared) if u), None)
     # The article's opening when it says more than the page's own summary.
     opening = PARAGRAPH.join(parser.content_paragraphs or parser.paragraphs)
     summary = _first(meta, DESCRIPTION_KEYS) or ""

@@ -12,7 +12,7 @@ import datetime as dt
 import json
 import sys
 import urllib.error
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
@@ -378,32 +378,43 @@ def _merge(feed: Rss, items: dict[str, RssEntry], listed: list[tuple[str, list[I
     return chosen
 
 
+def _outcomes[K, R](calls: Mapping[K, Callable[[], R]], workers: int) -> Iterator[tuple[K, R | Exception]]:
+    """Run the calls on a thread pool, and yield each one's key with its result, or the exception it raised.
+
+    Any exception, not only network ones: one odd page or lookup must not
+    break every feed. The item keeps its title and links either way.
+    """
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(call): key for key, call in calls.items()}
+        for future in as_completed(futures):
+            try:
+                outcome: R | Exception = future.result()
+            except Exception as e:
+                outcome = e
+            yield futures[future], outcome
+
+
+def _error(e: Exception) -> str:
+    return f"{type(e).__name__}: {e}"
+
+
 def _fetch_all(todo: dict[str, list], fetch, workers: int) -> tuple[int, list[tuple[str, str]]]:
     """Fetch each URL's preview once, for every entry (story or RSS item) that wants it."""
     fetched, failed = 0, []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch, url): url for url in todo}
-        for future in as_completed(futures):
-            url = futures[future]
-            entries = todo[url]
-            try:
-                result = future.result()
-            # Any error, not only network ones: one odd page must not break
-            # every feed. The item keeps its title and links either way.
-            except Exception as e:
-                permanent = (
-                    isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code not in RETRY_STATUSES
-                )
-                for entry in entries:
-                    entry.attempts = MAX_ATTEMPTS if permanent else entry.attempts + 1
-                    if entry.preview is not None and entry.attempts >= MAX_ATTEMPTS:
-                        # A recount that keeps failing: keep the preview, counted as having no words.
-                        entry.preview = replace(entry.preview, words=0)
-                failed.append((url, f"{type(e).__name__}: {e}"))
-                continue
-            for entry in entries:
-                entry.preview, entry.attempts = result, 0
-            fetched += 1
+    for url, result in _outcomes({url: partial(fetch, url) for url in todo}, workers):
+        if isinstance(result, Exception):
+            e = result
+            permanent = isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code not in RETRY_STATUSES
+            for entry in todo[url]:
+                entry.attempts = MAX_ATTEMPTS if permanent else entry.attempts + 1
+                if entry.preview is not None and entry.attempts >= MAX_ATTEMPTS:
+                    # A recount that keeps failing: keep the preview, counted as having no words.
+                    entry.preview = replace(entry.preview, words=0)
+            failed.append((url, _error(e)))
+            continue
+        for entry in todo[url]:
+            entry.preview, entry.attempts = result, 0
+        fetched += 1
     return fetched, failed
 
 
@@ -491,17 +502,13 @@ def fetch_comments(
         if sid in listed and e.story.comments and now - e.comment_checked >= COMMENT_INTERVAL
     ]
     fetched, failed = 0, []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch, e.story.id): e for e in todo}
-        for future in as_completed(futures):
-            entry = futures[future]
-            try:
-                entry.comment = future.result()
-            except Exception as e:  # as in fetch_previews: one bad item must not break the feeds
-                failed.append((entry.story.comments_url, f"{type(e).__name__}: {e}"))
-                continue
-            entry.comment_checked = now
-            fetched += 1
+    for sid, result in _outcomes({e.story.id: partial(fetch, e.story.id) for e in todo}, workers):
+        entry = state.stories[sid]
+        if isinstance(result, Exception):
+            failed.append((entry.story.comments_url, _error(result)))
+            continue
+        entry.comment, entry.comment_checked = result, now
+        fetched += 1
     return fetched, failed
 
 
@@ -540,18 +547,13 @@ def check_hacker_news(
             ):
                 todo.append((link, entry))
     looked_up, failed = 0, []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(lookup, link, _hn_form): (link, entry) for link, entry in todo}
-        for future in as_completed(futures):
-            link, entry = futures[future]
-            try:
-                points = future.result()
-            except Exception as e:  # as in fetch_previews: one bad lookup must not break the feeds
-                failed.append((link, f"{type(e).__name__}: {e}"))
-                continue
-            entry.hn_points = max(entry.hn_points or 0, points)
-            entry.hn_checked = now
-            looked_up += 1
+    for n, points in _outcomes({n: partial(lookup, link, _hn_form) for n, (link, _) in enumerate(todo)}, workers):
+        link, entry = todo[n]
+        if isinstance(points, Exception):
+            failed.append((link, _error(points)))
+            continue
+        entry.hn_points, entry.hn_checked = max(entry.hn_points or 0, points), now
+        looked_up += 1
     return looked_up, failed
 
 

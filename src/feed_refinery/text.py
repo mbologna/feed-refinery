@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
 
 EXCERPT_LIMIT = 2000
 WHOLE = 0.9  # of a text's words in an excerpt that is all of it, but captions and bylines
@@ -52,6 +53,14 @@ def pixels(value: str | None) -> int | None:
     """An <img> width or height attribute in pixels; None when it's missing or not in pixels ("100%")."""
     digits = (value or "").strip().removesuffix("px")
     return int(digits) if digits.isdigit() else None
+
+
+def web_url(url: str | None, base: str) -> str | None:
+    """url resolved against base when that gives an http or https URL; else None (javascript:, mailto: and the like)."""
+    if not url:
+        return None
+    resolved = urljoin(base, url.strip())
+    return resolved if urlsplit(resolved).scheme in ("http", "https") else None
 
 
 def squash(text: str) -> str:
