@@ -234,8 +234,7 @@ input[type="checkbox"] {
   border: 1px solid currentColor;
   margin-left: 0.25rem;
 }
-.badge.new,
-.badge.ok {
+.badge.new {
   color: var(--ok);
 }
 .badge.changed,

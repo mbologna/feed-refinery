@@ -80,7 +80,7 @@ def site(tmp_path_factory):
 
 
 class GitHub:
-    """The REST and GraphQL answers the editor needs, and the requests it made."""
+    """The REST answers the editor needs, and the requests it made."""
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, str, dict | None]] = []
@@ -105,14 +105,12 @@ class GitHub:
             ("PUT", "/repos/mbologna/feeds-config/contents/feeds.toml"): {"commit": {"sha": "abcdef1234"}},
             ("POST", "/repos/mbologna/feeds-config/pulls"): {
                 "number": 42,
-                "node_id": "PR_node",
                 "html_url": "https://github.com/mbologna/feed-refinery/pull/42",
             },
             ("GET", "/repos/mbologna/feeds-config/pulls/42"): {
                 "merged": True,
                 "state": "closed",
                 "merged_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)),
-                "merge_commit_sha": "merge1",
                 "head": {"sha": "abcdef1234"},
             },
             ("GET", "/repos/mbologna/feeds-config/commits/abcdef1234/check-runs"): {
@@ -201,6 +199,16 @@ def test_edit_news_sites_filters_preview_and_save(site):
         entry.fill("^Perché")
         entry.press("Enter")
         expect(page.locator("[data-count=published]")).to_have_text("5")
+
+        # The Show filter lists the rows it names.
+        page.locator("#show").select_option("published")
+        expect(page.locator("#preview-result tr[data-state]:visible")).to_have_count(5)
+        page.locator("#show").select_option("all")
+
+        # An emptied Website goes back to its default, rather than a site = "" the build rejects.
+        website = page.get_by_label("Website")
+        website.fill("https://www.newssite.example/")
+        website.fill("")
 
         expect(page.locator("#review")).to_be_enabled()
         page.locator("#review").click()

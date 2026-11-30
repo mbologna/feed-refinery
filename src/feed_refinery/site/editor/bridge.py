@@ -117,7 +117,13 @@ def _set(table: Table, key: str, value: Any) -> None:
         return
     if key in container:
         old = container.item(key)
-        if old.unwrap() != value:
+        if isinstance(old, Table) and isinstance(value, dict):  # a sub-table ([rss.source_titles]): edit its keys
+            for name in [k for k in old if k not in value]:
+                old.remove(name)
+            for name, entry in value.items():
+                if old.get(name) != entry:
+                    old[name] = _value(entry)
+        elif old.unwrap() != value:
             container[key] = _value(value, old)
         return
     # After the last plain key: a key after a sub-table ([rss.source_titles]) would belong to it.

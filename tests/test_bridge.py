@@ -182,6 +182,39 @@ def test_rename_duplicate_and_invalid_edits():
         bridge.apply(CONFIG, [{"op": "move", "kind": "rss", "index": 0}])
 
 
+def test_an_edits_index_counts_the_tables_after_the_edits_before_it():
+    edits = [
+        {"op": "delete", "kind": "rss", "index": 0},
+        {"op": "set", "kind": "rss", "index": 0, "key": "max_items", "value": 30},
+    ]
+    result = bridge.apply(CONFIG, edits)
+    (techsite,) = bridge.load(result["text"])["tables"]["rss"]
+    assert (techsite["file"], techsite["max_items"], result["error"]) == ("techsite.xml", 30, None)
+
+
+LABELLED = """[[rss]]
+file = "r.xml"
+title = "R"
+sources = ["https://a.example/feed", "https://b.example/feed"]
+
+[rss.source_titles]
+"https://a.example/feed" = "Alpha"
+"https://b.example/feed" = "Beta"
+"""
+
+
+def test_source_titles_are_edited_in_their_own_table():
+    edits = [
+        {"op": "set", "kind": "rss", "index": 0, "key": "sources", "value": ["https://b.example/feed"]},
+        {"op": "set", "kind": "rss", "index": 0, "key": "source_titles", "value": {"https://b.example/feed": "Beta 2"}},
+    ]
+    result = bridge.apply(LABELLED, edits)
+    assert result["error"] is None
+    assert result["text"].endswith('[rss.source_titles]\n"https://b.example/feed" = "Beta 2"\n')
+    edits[1]["value"] = None
+    assert "source_titles" not in bridge.apply(LABELLED, edits)["text"]
+
+
 def newssite_table(**changes):
     table = bridge.load(CONFIG)["tables"]["rss"][0]
     return {**table, **changes}

@@ -51,9 +51,16 @@ const SITE_FIELD = {
   key: "site",
   label: "Website",
   type: "text",
+  optional: true,
   help: "The site the feed is about: readers show its icon. Default: Hacker News, or the first source's site",
 };
-const ICON_FIELD = { key: "icon", label: "Icon", type: "text", help: "Default: the website's /favicon.ico" };
+const ICON_FIELD = {
+  key: "icon",
+  label: "Icon",
+  type: "text",
+  optional: true,
+  help: "Default: the website's /favicon.ico",
+};
 const FILE = { key: "file", label: "File", type: "text", help: "Lowercase, ending in .xml" };
 const TITLE = { key: "title", label: "Title", type: "text" };
 const FIELDS = {
@@ -579,7 +586,8 @@ function renderField(kind, entry, field) {
         value: data[field.key] ?? "",
         "aria-describedby": help ? `${id}-help` : null,
         oninput: (e) => {
-          set(kind, entry, field.key, e.target.value);
+          // An optional field left empty goes back to its default: config rejects an empty URL.
+          set(kind, entry, field.key, field.optional && !e.target.value.trim() ? null : e.target.value);
           if (field.key === "title") $("editor").querySelector("h2").textContent = e.target.value || "(untitled)";
         },
       }),
@@ -669,6 +677,10 @@ function renderSources(entry) {
   const urls = sourcesOf(entry.data);
   const update = (next) => {
     const data = entry.data;
+    // A label for a source no longer listed would fail the build, and the editor has no field for it.
+    const labels = Object.entries(data.source_titles ?? {});
+    const kept = labels.filter(([url]) => next.includes(url));
+    if (kept.length < labels.length) set("rss", entry, "source_titles", kept.length ? Object.fromEntries(kept) : null);
     if ("source" in data && next.length <= 1) set("rss", entry, "source", next[0] ?? "");
     else if ("source" in data) {
       set("rss", entry, "source", null);
@@ -849,7 +861,11 @@ async function renderPublished(entry) {
 
 // RSS feeds: the live preview, through the relay.
 
-class RelayUnavailable extends Error {}
+class RelayUnavailable extends Error {
+  constructor() {
+    super("the preview relay is unavailable");
+  }
+}
 
 async function fetchSource(url) {
   if (state.bodies.has(url)) return;
@@ -1019,12 +1035,14 @@ function renderResult(entry, after, before) {
   const show = el(
     "select",
     { id: "show", onchange: (e) => filterRows(e.target.value) },
-    ["all", "published", "dropped", "merged"].map((v) => el("option", { value: v }, v)),
+    ["all", "published", "kept", "dropped", "merged"].map((v) => el("option", { value: v }, v)),
   );
   const rows = after.items.map((item) =>
     el(
       "tr",
-      { "data-state": item.drop ? "dropped" : item.merged ? "merged" : "published" },
+      {
+        "data-state": item.drop ? "dropped" : item.merged ? "merged" : published.has(item.key) ? "published" : "kept",
+      },
       el(
         "td",
         {},
@@ -1172,6 +1190,7 @@ function describeKey(file, key, old, value) {
     if (removed.length && !added.length) return `remove ${names(removed)} from ${file} ${key}`;
     return `change ${file} ${key}`;
   }
+  if (value !== null && typeof value === "object") return `change ${file} ${key}`;
   return `set ${file} ${key} to ${typeof value === "string" ? `"${value}"` : value}`;
 }
 
@@ -1325,40 +1344,58 @@ async function save() {
   }
 }
 
+const MERGE_LIMIT = 15 * 60_000; // ms: past this, the checks or the merge need a look on GitHub
+const LIVE_LIMIT = 10 * 60_000; // ms: past this, the build the merge dispatched failed or never started
+
 async function follow(pr) {
   let current = step("Checks and merge");
-  let merged;
-  for (;;) {
-    const now = await gh(`/repos/${REPO}/pulls/${pr.number}`);
-    if (now.merged) {
-      merged = now;
-      break;
-    }
-    if (now.state === "closed") {
-      current.failed("closed without merging");
-      return;
-    }
-    const runs = await gh(`/repos/${REPO}/commits/${now.head.sha}/check-runs`).catch(() => null);
-    if (runs) {
-      const done = runs.check_runs.filter((r) => r.status === "completed");
-      const failed = done.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion));
-      if (failed.length) {
-        current.failed(`${failed.map((r) => r.name).join(", ")} failed; fix it on the pull request`);
+  try {
+    const mergeBy = Date.now() + MERGE_LIMIT;
+    let merged;
+    for (;;) {
+      if (Date.now() > mergeBy) {
+        current.failed("not merged after 15 minutes; see the pull request");
         return;
       }
-      current.note(`${done.length} of ${runs.check_runs.length} checks done`);
+      const now = await gh(`/repos/${REPO}/pulls/${pr.number}`);
+      if (now.merged) {
+        merged = now;
+        break;
+      }
+      if (now.state === "closed") {
+        current.failed("closed without merging");
+        return;
+      }
+      const runs = await gh(`/repos/${REPO}/commits/${now.head.sha}/check-runs`).catch(() => null);
+      if (runs) {
+        const done = runs.check_runs.filter((r) => r.status === "completed");
+        const failed = done.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion));
+        if (failed.length) {
+          current.failed(`${failed.map((r) => r.name).join(", ")} failed; fix it on the pull request`);
+          return;
+        }
+        current.note(`${done.length} of ${runs.check_runs.length} checks done`);
+      }
+      await wait(POLL);
     }
-    await wait(POLL);
-  }
-  current.done(`merged ${new Date(merged.merged_at).toLocaleTimeString()}`);
-  // The merge dispatches the build; it's live once health.json says so.
-  current = step("Live");
-  const since = Date.parse(merged.merged_at) / 1000;
-  for (;;) {
-    const health = await loadHealth();
-    if (health?.built >= since) break;
-    current.note("waiting for the build the merge started (a minute or two)");
-    await wait(POLL);
+    current.done(`merged ${new Date(merged.merged_at).toLocaleTimeString()}`);
+    // The merge dispatches the build; it's live once health.json says so.
+    current = step("Live");
+    const since = Date.parse(merged.merged_at) / 1000;
+    const liveBy = Date.now() + LIVE_LIMIT;
+    for (;;) {
+      const health = await loadHealth();
+      if (health?.built >= since) break;
+      if (Date.now() > liveBy) {
+        current.failed("no build after the merge in 10 minutes; check the feed-refinery workflow");
+        return;
+      }
+      current.note("waiting for the build the merge started (a minute or two)");
+      await wait(POLL);
+    }
+  } catch (error) {
+    current.failed(error.message);
+    return;
   }
   current.done("the published feeds use the new feeds.toml");
   $("submit").hidden = true;
