@@ -1,10 +1,10 @@
-# AGENTS.md
+# AGENTS.md: feed-refinery
 
-Notes for coding agents working in this repository. [README.md](README.md) covers what it does and how to use it.
+Refines RSS feeds: Hacker News feeds with each story's image, excerpt and top comment, and any RSS, Atom or JSON source filtered, merged and enriched. User-facing docs: `README.md`.
 
 ## Layout
 
-`feed-refinery` (`src/feed_refinery/`) builds two kinds of feed from a `feeds.toml` ([`examples/feeds.toml`](examples/feeds.toml) shows every key):
+`feed-refinery` (`src/feed_refinery/`) builds two kinds of feed from a `feeds.toml` ([`examples/feeds.toml`](examples/feeds.toml) shows every key); `feed_refinery.cli:main` is the console script `feed-refinery`.
 
 - Hacker News: `[[feed]]` and `[[digest]]` tables; `source.py` asks the Algolia and Firebase APIs, `comments.py` finds the top comment.
 - Other RSS or Atom feeds: `[[rss]]` tables; `rss.py` fetches (conditional GET), parses with feedparser, filters and computes the dedup keys.
@@ -13,25 +13,63 @@ Notes for coding agents working in this repository. [README.md](README.md) cover
 
 The web editor lives in `src/feed_refinery/site/editor/`: plain HTML, CSS and JavaScript, no build step. `worker.js` runs Pyodide with the feed-refinery wheel and `bridge.py`, which validates with `config.parse`, edits with tomlkit and previews with `rss.parse` (or `rss.parse_json`), `rss.labelled` and `rss.select`, so the browser runs the build's code. CI publishes the folder at `/editor/` with the wheel and `requirements.txt`; `feed-refinery build` copies only the files directly in `site/`.
 
+`tests/` holds the pytest suite. RSS fixtures live in `tests/fixtures/`.
+
+## Conventions
+
+- Conventional Commits, header at most 72 characters. The commit subjects
+  that reach main are the changelog: `feat`/`fix`/`perf`/`revert` release, `refactor`,
+  `test`, `docs`, `ci`, `chore` don't (a dependency update to runtime files
+  goes into the weekly maintenance release). CI lints every commit with
+  [commitlint-config-mbologna](https://github.com/mbologna/commitlint-config)
+  and rejects `fixup!` commits; pull requests merge with a merge commit.
+- Coverage may not drop below `fail_under` in `pyproject.toml`; raise it
+  when tests are added, through the template answer so the two stay equal:
+  `uvx copier update --defaults --vcs-ref=:current: -d coverage_fail_under=N`.
+- Dependencies: `uv add <pkg>`; uv.lock is committed and CI installs it
+  with `--locked`. `exclude-newer` keeps releases younger than 7 days out.
+- The pre-commit hooks run ruff, mypy and bandit in the project's
+  environment (`uv run`): type stubs (`types-requests` and the like) go in
+  the `dev` group, `uv add --dev <stubs>`.
+- `requires-python` is `>=3.15`, and ruff's `target-version` matches it.
+- Tests never touch the network: `tests/conftest.py` swaps `urlopen` for canned responses. They use `tests/fixtures/feeds.toml`; `examples/feeds.toml` is only checked to build.
+- The browser test (`tests/test_editor_browser.py`) needs the `editor` dependency group and the network; the python job skips it, the `editor` CI job runs it.
+- The editor's HTML, CSS and JavaScript are formatted with `npx prettier --print-width 120`.
+
 ## Constraints
 
 - `state.json` is versioned (`VERSION` in `state.py`). A change to its shape bumps the version and keeps `from_json` reading the previous one (`READABLE`), so a deploy never drops the published state; drop the version before it from `READABLE` in the same change.
-- Tests never touch the network: `tests/conftest.py` swaps `urlopen` for canned responses. RSS fixtures live in `tests/fixtures/`.
-- Coverage must stay at or above `fail_under` in `pyproject.toml`.
 - **Never commit a personal feed list.** The real `feeds.toml` is private (mbologna/feeds-config: it shows what someone reads); this repository has only `examples/feeds.toml` and `tests/fixtures/feeds.toml`, with example or sample sites. The same goes for README examples, test data, commit messages and pull request text.
-- The build's Actions log is public: in CI it runs `feed-refinery build --quiet`, which prints totals only, and nothing of the feeds goes to Pages or an artifact (`kv-publish` writes them to KV). Don't add output that names a feed, a source or an article URL to the quiet path or to `kv-publish`.
-- Tests use `tests/fixtures/feeds.toml`; `examples/feeds.toml` is only checked to build.
-- The browser test (`tests/test_editor_browser.py`) needs the `editor` dependency group and the network; the python job skips it, the `editor` CI job runs it.
-- The Pyodide version and its Subresource Integrity hashes are pinned in `worker.js`; a new version means new hashes for every file listed there.
-- The editor's HTML, CSS and JavaScript are formatted with `npx prettier --print-width 120`.
-- The feeds Worker serves `/editor/fetch` and sends the editor's Content-Security-Policy; `CSP` in the browser test is a copy of it. An editor change that needs another origin, or inline code, changes both.
 - The repository is public: test data and examples use public sites only.
+- The build's Actions log is public: in CI it runs `feed-refinery build --quiet`, which prints totals only, and nothing of the feeds goes to Pages or an artifact (`kv-publish` writes them to KV). Don't add output that names a feed, a source or an article URL to the quiet path or to `kv-publish`.
+- `main` is what runs, built and published to Workers KV on every push and every 30-minute dispatch. A tag builds and deploys nothing, and nothing reads `version` in `pyproject.toml`: tags are the version.
+- The Pyodide version and its Subresource Integrity hashes are pinned in `worker.js`; a new version means new hashes for every file listed there.
+- The feeds Worker serves `/editor/fetch` and sends the editor's Content-Security-Policy; `CSP` in the browser test is a copy of it. An editor change that needs another origin, or inline code, changes both.
 
 ## Versioning
 
-SemVer with changelog-only releases: `vX.Y.Z` tags, each with a GitHub Release listing the changes, per the [versioning standard](https://github.com/mbologna/.github/blob/main/VERSIONING.md).
+Plain SemVer, per the
+[versioning standard](https://github.com/mbologna/.github/blob/main/VERSIONING.md):
+`vX.Y.Z` tags with a GitHub Release each, a changelog of the commit
+subjects. A tag builds nothing.
 
-- A tag builds and deploys nothing: `main` is what runs, built and published to Workers KV on every push and every 30-minute dispatch.
-- Never create, move or delete tags, and never edit a version number to cut a release: auto-release tags from the commit types (`feat` minor; `fix`, `perf`, `revert` patch; `!` or a `BREAKING CHANGE:` footer major).
+- Never create, move or delete tags, and never edit a version number to cut
+  a release: auto-release tags from the commit types (`feat` minor; `fix`,
+  `perf`, `revert` patch; `!` or a `BREAKING CHANGE:` footer major).
 - Write Conventional Commit subjects; they decide the next version.
-- `version` in `pyproject.toml` is a placeholder and stays `0.0.0`. Nothing reads it: tags are the version.
+- `version` in `pyproject.toml` is a placeholder and stays `0.0.0`.
+
+## Template
+
+The skeleton comes from https://github.com/mbologna/python-app-template
+(`.copier-answers.yml`). Renovate's copier manager opens a pull request
+for each template release; resolve conflicts in favour of this project's
+code. By hand: `uvx copier update`, then `uv lock` if dependencies changed.
+To change an answer: `uvx copier update -d <question>=<value>`.
+
+`README.md` and this file are the project's after the first copy, but keep
+the template's skeleton: README's badges, then Development, Why not an
+existing tool, Versioning and Licence; here Layout, Conventions, then the
+project's own sections, Versioning and Template. The Versioning, Licence
+and Template text matches what the template renders for these answers.
+The template's `scripts/check-project-docs.py` compares them.
