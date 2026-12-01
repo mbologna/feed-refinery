@@ -124,7 +124,8 @@ def _set(table: Table, key: str, value: Any) -> None:
                 if old.get(name) != entry:
                     old[name] = _value(entry)
         elif old.unwrap() != value:
-            container[key] = _value(value, old)
+            # A table split across the file comes as a proxy: no array layout to keep.
+            container[key] = _value(value, old if isinstance(old, Item) else None)
         return
     # After the last plain key: a key after a sub-table ([rss.source_titles]) would belong to it.
     keys = [k for k, v in container.body[: _trailing(container.body)] if k is not None and not isinstance(v, Table)]
