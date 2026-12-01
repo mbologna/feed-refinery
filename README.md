@@ -1,7 +1,17 @@
 # feed-refinery
 
 [![CI](https://github.com/mbologna/feed-refinery/actions/workflows/ci.yml/badge.svg)](https://github.com/mbologna/feed-refinery/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![coverage gate](https://img.shields.io/badge/coverage%20gate-%E2%89%A599%25-brightgreen)](pyproject.toml)
+[![release](https://img.shields.io/github/v/release/mbologna/feed-refinery?sort=semver)](https://github.com/mbologna/feed-refinery/releases)
+[![Python](https://img.shields.io/badge/python-%E2%89%A53.15-blue?logo=python&logoColor=white)](pyproject.toml)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Checked with mypy](https://www.mypy-lang.org/static/mypy_badge.svg)](https://mypy-lang.org/)
+[![security: bandit](https://img.shields.io/badge/security-bandit-yellow.svg)](https://github.com/PyCQA/bandit)
+[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
+[![Renovate](https://img.shields.io/badge/renovate-enabled-brightgreen?logo=renovatebot)](https://docs.renovatebot.com/)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-%23FE5196?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org/)
+[![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/mbologna/python-app-template)
 
 RSS feeds whose items carry each article's image and excerpt, from two kinds of source:
 
@@ -198,6 +208,8 @@ The [CI workflow](.github/workflows/ci.yml) runs the tests on every push and pul
 - every Monday at 06:00 UTC, on GitHub's own schedule;
 - on a manual run.
 
+`main` is what runs; a release tag builds and deploys nothing, and the 30-minute dispatches never release ([Versioning](#versioning)).
+
 This repository and its Actions logs are public, and the feed list isn't, so:
 
 - the build checks out the private `feeds.toml` with a read-only deploy key (secret `FEEDS_CONFIG_DEPLOY_KEY`);
@@ -265,9 +277,10 @@ As this repository runs it, for free: the list in a private repository, the buil
 ## Development
 
 ```sh
-uv run pytest
+uv run pytest                     # with the coverage gate from pyproject.toml
 uv run ruff check . && uv run ruff format --check .
-uv run pre-commit run --all-files  # ruff, mypy, bandit and file checks; `uv run pre-commit install` runs them on each commit
+uv run pre-commit install         # the same checks before each commit
+uv run pre-commit run --all-files # ruff, mypy, bandit and file checks, once
 
 # Build into public/ against the live APIs, starting from no state
 uv run feed-refinery build --output-dir public --previous-state ''
@@ -287,7 +300,16 @@ uv run --group editor pytest tests/test_editor_browser.py
 
 The tests never touch the network, apart from the editor's browser test: they swap `urlopen` for a table of canned responses. The RSS fixtures under `tests/fixtures/` are cut from News Site's live feed, plus items modelled on Tech Site's, an Atom sample and a page that isn't a feed. `tests/fixtures/feeds.toml` is a sample config for the editor's tests; `examples/feeds.toml` is only checked to build.
 
-Dependencies resolve only to releases at least 7 days old (`exclude-newer` in `pyproject.toml`). The script itself needs only feedparser and the standard library.
+Dependencies resolve only to releases at least 7 days old (`exclude-newer`
+in `pyproject.toml`), and CI installs exactly what `uv.lock` pins.
+To take a CVE fix released less than 7 days ago, add the package to
+`exclude-newer-package` as `<name> = false`, run `uv lock`, and remove the
+entry once the release is a week old. The script itself needs only
+feedparser and the standard library.
+
+The skeleton (CI, lint and test configuration) comes from
+[python-app-template](https://github.com/mbologna/python-app-template);
+Renovate proposes its updates as pull requests.
 
 ## Why not an existing tool
 
@@ -310,8 +332,17 @@ Actions cost nothing for a public repository, Workers KV's free plan holds the f
 
 ## Versioning
 
-`main` is what runs: every push to it, and every 30-minute dispatch, builds the feeds and publishes them to Workers KV. Releases follow SemVer as a changelog: the Monday run's [auto-release](https://github.com/mbologna/auto-release) tags `vX.Y.Z` from the [Conventional Commit](https://www.conventionalcommits.org/) types merged since the last tag (`feat` minor; `fix`, `perf`, `revert` patch; a breaking change major), or cuts a maintenance release when only dependency updates landed; the 30-minute dispatches never release. The tag builds and deploys nothing; its [GitHub Release](https://github.com/mbologna/feed-refinery/releases) lists the changes. See the [versioning standard](https://github.com/mbologna/.github/blob/main/VERSIONING.md).
+Releases are the git tags `vX.Y.Z` and their GitHub Releases, a changelog
+of the commit subjects. They follow SemVer:
+[auto-release](https://github.com/mbologna/auto-release) tags them from the
+Conventional Commit types (`feat` minor; `fix`, `perf`, `revert` patch; a
+breaking change major). A weekly CI run (Monday 06:00 UTC) tags the next
+version when such a commit landed, or a maintenance patch when dependency
+updates are waiting; a `fix(security)` commit releases on the push that
+brings it. A tag builds nothing. `version` in `pyproject.toml` is a
+placeholder and stays `0.0.0`. See the
+[versioning standard](https://github.com/mbologna/.github/blob/main/VERSIONING.md).
 
-## License
+## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT: see [LICENSE](LICENSE).
