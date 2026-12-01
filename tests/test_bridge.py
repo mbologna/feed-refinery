@@ -340,6 +340,20 @@ def test_preview_applies_source_titles():
     assert [s["title"] for s in result["stories"]] == ["Alpha v1.0"]
 
 
+def test_preview_applies_narrow_categories():
+    source = "https://n.example/feed"
+    table = {"file": "n.xml", "title": "N", "source": source, "narrow_categories": {"sport": ["(?i)formula 1"]}}
+    body = (
+        b"<rss><channel><title>N</title>"
+        b"<item><link>https://n.example/1</link><title>Formula 1: a win</title><category>Sport</category></item>"
+        b"<item><link>https://n.example/2</link><title>A derby</title><category>Sport</category></item>"
+        b"<item><link>https://n.example/3</link><title>An election</title><category>World</category></item>"
+        b"</channel></rss>"
+    )
+    result = bridge.preview(table, {source: {"body": body, "content_type": "application/rss+xml", "url": source}}, NOW)
+    assert [s["title"] for s in result["stories"]] == ["Formula 1: a win", "An election"]
+
+
 def test_set_adds_a_key_before_a_sub_table():
     text = (
         '[[rss]]\nfile = "r.xml"\ntitle = "R"\nsource = "https://a.example/r.atom"\n\n'

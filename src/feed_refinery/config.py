@@ -116,6 +116,10 @@ class Rss(_Site):
     exclude_titles: tuple[re.Pattern[str], ...] = ()
     include_links: tuple[re.Pattern[str], ...] = ()
     exclude_links: tuple[re.Pattern[str], ...] = ()
+    # (category, patterns) pairs: an item with that category stays only if its
+    # title or link matches one of them. Not the description's text, which the
+    # state doesn't store: a kept item must pass again on every build.
+    narrow_categories: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = ()
     # Searched in the title and the description's text when an item is first seen.
     exclude_text: tuple[re.Pattern[str], ...] = ()
     enrich: bool = True  # fetch each article's preview for what the source lacks
@@ -147,8 +151,12 @@ class Rss(_Site):
         options = {
             name: sorted(p.pattern if isinstance(p, re.Pattern) else p for p in value)
             for name in FILTERS
-            if (value := getattr(self, name))
+            if (value := getattr(self, name)) and name != "narrow_categories"
         }
+        if self.narrow_categories:
+            options["narrow_categories"] = sorted(
+                [category, sorted(p.pattern for p in patterns)] for category, patterns in self.narrow_categories
+            )
         return hashlib.sha256(json.dumps(options, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -179,6 +187,7 @@ FILTERS = (
     "exclude_titles",
     "include_links",
     "exclude_links",
+    "narrow_categories",
     "exclude_text",
 )
 REQUIRED = ("file", "title", "tags")
@@ -342,12 +351,31 @@ def _parse_rss(where: str, table: dict, used: list[str]) -> Rss:
         if stray:
             raise ConfigError(f"{where}: source_titles: {stray[0]} is not one of the sources")
         options["source_titles"] = tuple((url, label.strip()) for url, label in labels.items())
+    if "narrow_categories" in table:
+        options["narrow_categories"] = _parse_narrow_categories(where, table["narrow_categories"])
     _check_urls(where, table)
     for key in URLS:
         if key in table:
             options[key] = table[key]
     _check_file(where, table["file"], used)
     return Rss(file=table["file"], title=table["title"], sources=tuple(sources), **options)
+
+
+def _parse_narrow_categories(where: str, value: object) -> tuple[tuple[str, tuple[re.Pattern[str], ...]], ...]:
+    if not isinstance(value, dict) or not value:
+        raise ConfigError(f"{where}: narrow_categories must be a table of category = [regular expressions]")
+    narrowed: dict[str, tuple[re.Pattern[str], ...]] = {}
+    for category, patterns in value.items():
+        name = category.strip().casefold()
+        if not name:
+            raise ConfigError(f"{where}: narrow_categories: a category must be a non-empty string")
+        if name in narrowed:
+            raise ConfigError(f"{where}: narrow_categories lists {name!r} twice")
+        if patterns == []:
+            # An empty list would keep none of the category's items: that's exclude_categories.
+            raise ConfigError(f"{where}: narrow_categories: {name} needs at least one regular expression")
+        narrowed[name] = _patterns(where, f"narrow_categories: {name}", patterns)
+    return tuple(narrowed.items())
 
 
 JSON_KNOWN = {f.name for f in fields(JsonFields)}

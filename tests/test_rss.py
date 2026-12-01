@@ -255,6 +255,9 @@ def feed(**kw):
     return Rss("f.xml", "F", (SOURCE,), **kw)
 
 
+MOTORSPORT = (("sport", (re.compile(r"(?i)\bformula 1\b"), re.compile("/motogp/"))),)
+
+
 @pytest.mark.parametrize(
     ("options", "fields", "kept"),
     [
@@ -285,6 +288,9 @@ def feed(**kw):
         ({"exclude_sections": frozenset({"sport"})}, {"categories": ()}, True),
         ({"exclude_authors": frozenset({"bot"})}, {"author": "Bot"}, False),
         ({"exclude_authors": frozenset({"bot"})}, {"author": "Robot"}, True),
+        ({"narrow_categories": MOTORSPORT}, {"categories": ("World", "Sport"), "title": "Formula 1: a win"}, True),
+        ({"narrow_categories": MOTORSPORT}, {"categories": ("SPORT",), "title": "A derby"}, False),
+        ({"narrow_categories": MOTORSPORT}, {"categories": ("World",), "title": "A derby"}, True),  # not narrowed
     ],
 )
 def test_each_filter(options, fields, kept):
@@ -427,6 +433,7 @@ def test_dedup_key():
             Drop("exclude_links", "/video/"),
         ),
         ({"exclude_authors": frozenset({"bot"})}, {"author": "Bot"}, Drop("exclude_authors", "bot")),
+        ({"narrow_categories": MOTORSPORT}, {"categories": ("Sport",)}, Drop("narrow_categories", "sport")),
     ],
 )
 def test_verdict_names_the_filter_that_drops(options, fields, drop):
@@ -523,6 +530,27 @@ def test_exclude_text_judges_items_without_text_on_their_title():
     # Items from state.json carry no text: they passed exclude_text with it when first seen.
     assert keep(item(title="A study of digital sovereignty"), SPONSORED)
     assert not keep(item(title="A study sponsored by Acme"), SPONSORED)
+
+
+def test_narrow_categories_match_the_title_or_the_link_not_the_text():
+    narrowed = feed(narrow_categories=MOTORSPORT)
+    assert keep(item(categories=("Sport",), link="https://news.example/motogp/1"), narrowed)
+    # The text isn't stored: an item kept for it would be dropped on the next build.
+    assert not keep(item(categories=("Sport",), text="Formula 1 news"), narrowed)
+
+
+def test_narrow_categories_hold_for_every_category_an_item_has():
+    narrowed = feed(narrow_categories=(*MOTORSPORT, ("world", (re.compile("Kyiv"),))))
+    assert keep(item(categories=("World", "Sport"), title="Formula 1 in Kyiv"), narrowed)
+    assert verdict(item(categories=("World", "Sport"), title="Formula 1 in Paris"), narrowed) == Drop(
+        "narrow_categories", "world"
+    )
+
+
+def test_narrow_categories_come_before_the_excludes():
+    both = feed(narrow_categories=MOTORSPORT, exclude_titles=(re.compile("Formula"),))
+    assert verdict(item(categories=("Sport",), title="Formula 1: a win"), both) == Drop("exclude_titles", "Formula")
+    assert verdict(item(categories=("Sport",), title="Formula one"), both) == Drop("narrow_categories", "sport")
 
 
 BLOG_API = "https://blog.example/api/posts?language=en"

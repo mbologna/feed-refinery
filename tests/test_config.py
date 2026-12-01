@@ -127,6 +127,9 @@ exclude_on_hacker_news = true
 max_items = 20
 keep_days = 30
 dedupe = "link+title"
+
+[rss.narrow_categories]
+" Sport " = ["(?i)formula 1", "/motogp/"]
 """
     ).rss
     assert feed.sources == ("https://a.example/feed", "https://b.example/rss")
@@ -139,6 +142,7 @@ dedupe = "link+title"
     assert not feed.enrich and feed.max_items == 20 and feed.dedupe == "link+title"
     assert feed.exclude_text == (re.compile("(?i)sponsored by"),)
     assert feed.exclude_on_hacker_news and not feed.exclude_paywalled and feed.keep_days == 30
+    assert feed.narrow_categories == (("sport", (re.compile("(?i)formula 1"), re.compile("/motogp/"))),)
 
 
 def test_rss_paywall_flag_and_defaults():
@@ -269,6 +273,11 @@ def test_filters_key_follows_the_filters_only():
     text = parse(RSS + 'source = "https://a.example/"\nexclude_titles = ["^A", "^B"]\nexclude_text = ["x"]\n').rss[0]
     assert base.filters_key == same.filters_key  # order and non-filter options don't count
     assert len({base.filters_key, other.filters_key, text.filters_key}) == 3
+    narrow = RSS + 'source = "https://a.example/"\nnarrow_categories = {'
+    one = parse(narrow + ' a = ["x", "y"], b = ["z"] }\n').rss[0]
+    reordered = parse(narrow + ' b = ["z"], a = ["y", "x"] }\n').rss[0]
+    changed = parse(narrow + ' a = ["x"], b = ["z"] }\n').rss[0]
+    assert one.filters_key == reordered.filters_key != changed.filters_key != base.filters_key
 
 
 def test_rss_json_source():
@@ -292,6 +301,23 @@ def test_rss_json_source():
 def test_bad_json_sources_fail_with_a_message(json_value, message):
     with pytest.raises(ConfigError, match=message):
         parse(RSS + f'source = "https://a.example/api"\njson = {json_value}\n')
+
+
+@pytest.mark.parametrize(
+    ("narrow", "message"),
+    [
+        ('narrow_categories = ["sport"]', "narrow_categories must be a table of category"),
+        ("narrow_categories = {}", "narrow_categories must be a table of category"),
+        ('narrow_categories = { " " = ["x"] }', "a category must be a non-empty string"),
+        ('narrow_categories = { Sport = ["x"], " sport" = ["y"] }', "narrow_categories lists 'sport' twice"),
+        ("narrow_categories = { sport = [] }", "sport needs at least one regular expression"),
+        ('narrow_categories = { sport = "x" }', "narrow_categories: sport must be a list"),
+        ('narrow_categories = { sport = ["(x"] }', "narrow_categories: sport: .* is not a valid regular"),
+    ],
+)
+def test_bad_narrow_categories_fail_with_a_message(narrow, message):
+    with pytest.raises(ConfigError, match=message):
+        parse(RSS + 'source = "https://a.example/"\n' + narrow + "\n")
 
 
 def test_rss_source_titles():

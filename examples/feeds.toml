@@ -94,6 +94,9 @@ top = 15
 #                       (all four are regular expressions, matched anywhere;
 #                       start one with (?i) to ignore case)
 #   exclude_authors     drop items by these authors (whole name, ignoring case)
+#   narrow_categories   a [rss.narrow_categories] table of category = [regular
+#                       expressions]: an item with that category stays only if
+#                       its title or link matches one of them
 #   exclude_text        drop items whose title or description text matches any
 #                       of these regular expressions, when first seen
 #   enrich              fetch each article's image and excerpt when the source
@@ -113,13 +116,13 @@ top = 15
 #                       or guid are one; "link+title": also items with the
 #                       same normalised title
 #
-# Includes apply first, then excludes. Items keep the source's title, link,
-# guid, date and categories.
+# Includes and narrow_categories apply first, then excludes. Items keep the
+# source's title, link, guid, date and categories.
 
 
 # A news site without its daily comic, its podcasts and its newsletters for
 # subscribers (they declare isAccessibleForFree false), each article with its
-# image and excerpt.
+# image and excerpt. Of its Sport category, only motor racing and cycling.
 [[rss]]
 file = "news.xml"
 title = "News: articles"
@@ -127,6 +130,9 @@ source = "https://news.example.org/feed"
 exclude_categories = ["comics", "podcast"]
 exclude_links = ['^https://news\.example\.org/(episodes|events)/']
 exclude_paywalled = true
+
+[rss.narrow_categories]
+sport = ['(?i)\b(formula 1|motogp|cycling|tour de france)\b']
 
 # Two blogs merged into one feed, a story both carry appearing once, without
 # sponsored posts.

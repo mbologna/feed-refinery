@@ -287,7 +287,9 @@ def verdict(item: Item, feed: Rss) -> Drop | None:
     sets (any entry of each). The excludes then drop whatever matches any
     entry of any of them. Sections match only the first category: the
     section on most WordPress sites, whose other categories and free-form
-    tags may reuse section names. exclude_text searches the title and the
+    tags may reuse section names. narrow_categories is an include for the
+    items of a category only: one with that category must match one of its
+    patterns, in the title or the link. exclude_text searches the title and the
     description's text; only freshly parsed items carry the text, so an item
     the state holds is judged on its title, as it passed with its text when
     first seen.
@@ -303,6 +305,9 @@ def verdict(item: Item, feed: Rss) -> Drop | None:
         return Drop("include_titles")
     if feed.include_links and not any(p.search(link) for p in feed.include_links):
         return Drop("include_links")
+    for category, patterns in feed.narrow_categories:
+        if category in categories and not any(p.search(item.title) or p.search(link) for p in patterns):
+            return Drop("narrow_categories", category)
     if found := next((c for c in categories if c in feed.exclude_categories), None):
         return Drop("exclude_categories", found)
     if section in feed.exclude_sections:
