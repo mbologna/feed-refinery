@@ -85,6 +85,7 @@ Each `[[rss]]` table publishes items from other feeds:
 - `include_sections`, `exclude_sections`: sections, matched like categories but only against the item's first category, for sites that list the section first and then free-form tags reusing section names. Check the site first: a feed that lists categories alphabetically has no section first, and the URL path (`exclude_links`) is the filter to use.
 - `include_titles`, `exclude_titles`, `include_links`, `exclude_links`: [regular expressions](https://docs.python.org/3/library/re.html#regular-expression-syntax), each searched anywhere in the item's title or link. Start one with `(?i)` to ignore case.
 - `exclude_authors`: authors, matched against the whole name, ignoring case.
+- `narrow_categories`: a `[rss.narrow_categories]` table of category = regular expressions. An item with that category, matched like `include_categories`, stays only if its title or link matches one of them; the other items are left alone. A news site whose Sport category covers every sport keeps only the ones a pattern names. Not the description: the build judges its kept items again on every run, and stores no description. The editor has no field for it: edit it in the file.
 - `exclude_text`: regular expressions searched in the item's title and the source's whole description, as plain text, when the item first appears. For example, a vendor's studies "sponsored by" it whose titles don't say so.
 - `enrich`: `false` skips fetching article pages, so items carry only what the source gives (default `true`). With `true`, an item whose source lacks an image or has only a teaser gets the page's image and opening.
 - `exclude_paywalled`: `true` fetches every item's page and hides the items whose [JSON-LD](https://developers.google.com/search/docs/appearance/structured-data/paywalled-content) says `"isAccessibleForFree": false`, anywhere in the page's structured data (default `false`; needs `enrich`). An item is held back until its page has been read, so a paywalled one never shows for a build; one whose page fails three times shows. A page without the marker counts as free. News sites mark their subscriber-only newsletters this way, so one made free gets in by itself.
@@ -96,9 +97,9 @@ Each `[[rss]]` table publishes items from other feeds:
 - `keep_days`: how long an item stays once no source lists it (default 7), below.
 - `dedupe`: `"link"` (default) or `"link+title"`, below.
 
-The filters apply in two steps. The includes come first: an item must match every include list the table sets, any entry of each. The excludes then drop an item that matches any entry of any exclude list. Changing a filter applies to the items the feed already holds on the next build.
+The filters apply in two steps. The includes come first: an item must match every include list the table sets, any entry of each, and the patterns of each narrowed category it has. The excludes then drop an item that matches any entry of any exclude list. Changing a filter applies to the items the feed already holds on the next build.
 
-A news site's feed without its comic strip, its podcasts, its ticketed events and its paywalled newsletters:
+A news site's feed without its comic strip, its podcasts, its ticketed events, its paywalled newsletters, or the sports it covers that aren't motor racing or cycling:
 
 ```toml
 [[rss]]
@@ -108,6 +109,10 @@ source = "https://news.example.org/feed"
 exclude_categories = ["comics", "podcast"]
 exclude_links = ['^https://news\.example\.org/(episodes|events)/']
 exclude_paywalled = true
+
+# Of the Sport category, only motor racing and cycling.
+[rss.narrow_categories]
+sport = ['(?i)\b(formula 1|motogp|cycling|tour de france)\b']
 ```
 
 Several sources merged into one feed, a story both carry appearing once, without webinars or sponsored posts:
