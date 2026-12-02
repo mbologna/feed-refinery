@@ -7,6 +7,8 @@ version = "0.0.0"
 description = "Refines RSS feeds: Hacker News feeds with each story's image, excerpt and top comment, and any RSS, Atom or JSON source filtered, merged and enriched"
 readme = "README.md"
 license = "MIT"
+# uv_build puts only the files listed here in the wheel's dist-info.
+license-files = ["LICENSE"]
 authors = [{ name = "Michele Bologna" }]
 # The oldest Python the package supports. CI tests on 3.15 only; ruff's
 # target-version below keeps syntax and pyupgrade fixes within this floor.
@@ -75,6 +77,9 @@ indent-style = "space"
 # commit that touches only tests checks them against an unresolved package
 # (every import Any) and leaves a cache that fails the next full run.
 mypy_path = "src"
+# A dependency without type information is Any rather than an error; add
+# its stubs to the dev group to check against it.
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
