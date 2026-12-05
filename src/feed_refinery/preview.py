@@ -54,6 +54,9 @@ CHROME = {"button", "svg"}
 # some pages split into paragraphs with <br><br> alone.
 LOOSE_INLINE = ARTICLE_INLINE | {"span", "u", "s", "sub", "sup", "small", "mark", "abbr", "cite", "q", "time", "font"}
 VOID = {"br", "img", "wbr"}  # neither begin nor end it: <br /> reaches the parser as a start and an end tag
+# Elements with no end tag: they hold no others.
+NO_END = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+Position = tuple[int, int]  # a start tag's line and column in the page
 EMPTY = re.compile(rf"<({'|'.join(sorted(ARTICLE_BLOCKS | ARTICLE_INLINE))})(?: [^>]*)?>\s*</\1>")
 SPACES = re.compile(r"\s+")
 TAG = re.compile(r"<[^>]*>")
@@ -77,13 +80,20 @@ class _PageParser(HTMLParser):
 
     With full_text it also copies that <article> or <main>, the one whose
     paragraphs make the excerpt, as HTML made of ARTICLE_BLOCKS and
-    ARTICLE_INLINE only.
+    ARTICLE_INLINE only. The element at article_at, when given, stands for
+    one: parse_preview picks it on a page that has none.
     """
 
-    def __init__(self, base_url: str = "", full_text: bool = False) -> None:
+    def __init__(self, base_url: str = "", full_text: bool = False, article_at: Position | None = None) -> None:
         super().__init__(convert_charrefs=True)
         self.base_url = base_url
         self.full_text = full_text
+        self.article_at = article_at
+        self.stack: list[tuple[str, Position]] = []  # the open elements, outermost first
+        # Each element's share of the paragraphs' text: all of what its own <p>s
+        # hold, half of what its children's do.
+        self.scores: dict[Position, float] = {}
+        self.owners: tuple[Position, ...] = ()  # the open <p>'s parent and grandparent
         self.blocks: list[str] = []  # the article's top-level blocks, as HTML
         self.block: list[str] = []  # the open block's HTML so far
         self.open_tags: list[str] = []  # the tags open in it
@@ -130,9 +140,16 @@ class _PageParser(HTMLParser):
                 self.meta.setdefault(key, content)
         if tag == "script" and any(k == "type" and (v or "").strip().lower() == JSON_LD for k, v in attrs):
             self.ld_buffer = []
+        position = self.getpos()
+        if tag not in NO_END:
+            if tag == "p" and self.stack and self.stack[-1][0] == "p":  # an unclosed <p> ends where the next begins
+                self.stack.pop()
+            if tag == "p":
+                self.owners = () if self.skip else tuple(p for _, p in reversed(self.stack[-2:]))
+            self.stack.append((tag, position))
         if tag in SKIPPED:
             self.skip += 1
-        elif tag in CONTENT:
+        elif tag in CONTENT or position == self.article_at:
             if tag == "main":  # never inside navigation: what's still open is a <nav> the page didn't close
                 self.skip = 0
             self.content += 1
@@ -153,8 +170,9 @@ class _PageParser(HTMLParser):
             self._end_loose(paired=False)
         if tag in ARTICLE_BLOCKS and tag != "p":
             self.block_depth = max(0, self.block_depth - 1)
+        is_content = tag in CONTENT or self.article_at in self._pop(tag)
         if self.full_text:
-            self._copy_end(tag)
+            self._copy_end(tag, is_content)
         if tag == "script" and self.ld_buffer is not None:
             self.json_ld.append("".join(self.ld_buffer))
             self.ld_buffer = None
@@ -162,7 +180,7 @@ class _PageParser(HTMLParser):
             self.in_head = False
         elif tag in SKIPPED:
             self.skip = max(0, self.skip - 1)
-        elif tag in CONTENT:
+        elif is_content:
             self._close_paragraph()
             self.content = max(0, self.content - 1)
             opened = self.content_opened.pop() if self.content_opened else 0
@@ -253,10 +271,20 @@ class _PageParser(HTMLParser):
             else:
                 self.blocks.append(f"<p>{img}</p>")
 
-    def _copy_end(self, tag: str) -> None:
+    def _pop(self, tag: str) -> list[Position]:
+        """Close the innermost open tag and the elements left open inside it, as a browser does; the positions of
+        those it closed, none when no such tag is open."""
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                closed = [p for _, p in self.stack[i:]]
+                del self.stack[i:]
+                return closed
+        return []
+
+    def _copy_end(self, tag: str, is_content: bool) -> None:
         if tag in CHROME:
             self.chrome = max(0, self.chrome - 1)
-        if tag in CONTENT:
+        if is_content:
             self._close_to(None)
         elif tag in self.open_tags:
             self._close_to(tag)
@@ -321,6 +349,9 @@ class _PageParser(HTMLParser):
             return
         text = squash("".join(self.buffer))
         self.buffer = None
+        for share, owner in zip((1, 0.5), self.owners, strict=False):
+            self.scores[owner] = self.scores.get(owner, 0) + share * len(text)
+        self.owners = ()
         words = len(text.split())
         self.words += words
         _keep(self.paragraphs, text)
@@ -396,10 +427,18 @@ def _first(meta: dict[str, str], keys: tuple[str, ...]) -> str | None:
     return next((meta[k] for k in keys if k in meta), None)
 
 
-def parse_preview(html: str, base_url: str, full_text: bool = False) -> Preview:
-    parser = _PageParser(base_url, full_text)
+def _parse(html: str, base_url: str, full_text: bool, article_at: Position | None = None) -> _PageParser:
+    parser = _PageParser(base_url, full_text, article_at)
     parser.feed(html)
     parser.close()
+    return parser
+
+
+def parse_preview(html: str, base_url: str, full_text: bool = False) -> Preview:
+    parser = _parse(html, base_url, full_text)
+    if full_text and not parser.content_paragraphs and parser.scores:
+        # No <article> or <main> holds the article: the element whose paragraphs hold the most text stands for one.
+        parser = _parse(html, base_url, full_text, max(parser.scores, key=parser.scores.__getitem__))
     meta = parser.meta
 
     # The first image that resolves to a web URL: skip data: and javascript: ones.

@@ -258,9 +258,20 @@ def test_main_ends_navigation_the_page_left_open():
     assert p.description == OPENING[3:-4]
 
 
-def test_full_text_needs_an_article_or_main_with_paragraphs():
-    page = "<body><p>A paragraph long enough to be the opening of a page with no article element at all.</p></body>"
-    assert parse_preview(page, "https://example.com/", full_text=True).content == ""
+def test_full_text_without_article_or_main_takes_the_element_with_most_paragraph_text():
+    post = f'<div class="post"><h2>Title</h2>{OPENING}<div class="note"><p>A note inside the post.</p></div></div>'
+    footer = "<div><p>A footer paragraph about the site, shorter than the post.</p></div>"
+    page = f"<body><div><p>Menu</p></div>{post}{footer}</body>"
+    assert parse_preview(page, "https://example.com/", full_text=True).content == (
+        f"<h2>Title</h2>{OPENING}<p>A note inside the post.</p>"
+    )
+
+
+def test_full_text_needs_paragraphs():
+    assert (
+        parse_preview("<body><div>No paragraph at all.</div></body>", "https://example.com/", full_text=True).content
+        == ""
+    )
 
 
 OPENING = "<p>A paragraph long enough to be an article's opening one, which takes 80 characters or more.</p>"
