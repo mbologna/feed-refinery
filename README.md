@@ -291,6 +291,9 @@ uv run feed-refinery check --max-age-hours 3
 # Check the example feeds.toml
 uv run feed-refinery check-config examples/feeds.toml
 
+# Compare full_text's extraction with other extractors: needs Node.js and the network
+uv run python benchmark/extraction.py
+
 # The editor's browser test: Chromium, Pyodide from jsDelivr, packages from PyPI
 uv run --group editor playwright install chromium
 uv run --group editor pytest tests/test_editor_browser.py
@@ -327,6 +330,24 @@ For filtering other feeds:
 - [Feedly](https://feedly.com/)'s mute filters need a Pro+ plan and match keywords only, not categories or links.
 - None of them hides the items of one feed that another already carried (an aggregator's stories HN had), or reads a page's paywall marker.
 - For a site with no feed, RSS-Bridge needs a bridge written for that site and a server to run it; the JSON API the site's own page reads needs only a field map.
+
+For a page's article (`full_text`), [`benchmark/extraction.py`](benchmark/extraction.py) compares `preview.py` with five other extractors. It takes 4 articles from each of 14 public feeds that carry the whole article, runs every extractor on the same saved page, and scores the words each one keeps against the feed's own text, which feed-refinery never reads: precision is the share of the words kept that are the article's, recall the share of the article's words kept. Measured on 2026-12-05, 56 articles:
+
+| Extractor | F1 | Precision | Recall | Empty | Median time |
+|---|---|---|---|---|---|
+| [Mozilla Readability](https://github.com/mozilla/readability) 0.6.0 | 0.992 | 0.988 | 0.997 | 0 | 25.2 ms |
+| feed-refinery | 0.989 | 0.993 | 0.986 | 0 | 3.6 ms |
+| [readability-lxml](https://github.com/buriy/python-readability) 0.9 | 0.985 | 0.991 | 0.980 | 0 | 6.8 ms |
+| [morss](https://git.pictuga.com/pictuga/morss) 20230627 | 0.956 | 0.946 | 0.971 | 1 | 10.8 ms |
+| [trafilatura](https://github.com/adbar/trafilatura) 2.4.0 | 0.949 | 0.929 | 0.991 | 0 | 7.4 ms |
+| [Mercury](https://github.com/jocmp/mercury-parser) 3.1.2 | 0.921 | 0.970 | 0.913 | 0 | 13.3 ms |
+
+- Mozilla Readability is Firefox's Reader View. Mercury runs [Feedbin's extract service](https://github.com/feedbin/extract), which NetNewsWire's Reader View calls. Both are JavaScript: the build would need Node.js, and the editor, which runs the build's Python in the browser, couldn't preview with them.
+- readability-lxml and trafilatura are Python libraries built on lxml. morss doesn't import on Python 3.13 or later, and its last release is from June 2023.
+- feed-refinery keeps only the tags listed under `full_text`. The others pass through the page's classes and styles, and some its scripts.
+- On a news site that splits an article's body into two blocks, Mozilla Readability and trafilatura kept the first block, about half the article. feed-refinery, readability-lxml and Mercury kept both.
+
+Each publisher's feed is the answer key, so a site whose feed differs from its page costs every extractor alike. 56 articles, mostly in English, is a small sample.
 
 Actions cost nothing for a public repository, Workers KV's free plan holds the feeds, and the HN feeds already had the preview fetching and the state that RSS items need. Checked 2026-11-24.
 

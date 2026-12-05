@@ -1,0 +1,11 @@
+{
+  "name": "feed-refinery-benchmark",
+  "private": true,
+  "description": "The JavaScript extractors that benchmark/extraction.py compares full_text with.",
+  "type": "module",
+  "dependencies": {
+    "@jocmp/mercury-parser": "3.1.2",
+    "@mozilla/readability": "0.6.0",
+    "jsdom": "31.0.1"
+  }
+}
