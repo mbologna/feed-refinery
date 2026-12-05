@@ -128,9 +128,12 @@ def _set(table: Table, key: str, value: Any) -> None:
             container[key] = _value(value, old if isinstance(old, Item) else None)
         return
     # After the last plain key: a key after a sub-table ([rss.source_titles]) would belong to it.
-    keys = [k for k, v in container.body[: _trailing(container.body)] if k is not None and not isinstance(v, Table)]
-    if keys:
-        container._insert_after(keys[-1].key, key, _value(value))
+    # tomlkit has no public insert; _insert_at (unlike the _insert_after 0.15.3 dropped)
+    # refuses the end of the body, which append covers.
+    body = container.body
+    keys = [i for i, (k, v) in enumerate(body[: _trailing(body)]) if k is not None and not isinstance(v, Table)]
+    if keys and keys[-1] < len(body) - 1:
+        container._insert_at(keys[-1] + 1, key, _value(value))
     else:
         container.append(key, _value(value))
 
