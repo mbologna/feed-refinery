@@ -64,7 +64,8 @@ class _PageParser(HTMLParser):
     or <main> that has any, else those anywhere, outside navigation, headers,
     footers, captions and scripts, from the first of at least PARAGRAPH_MIN
     characters, up to EXCERPT_LIMIT characters in all. A later <article> or
-    <main> is the page's related links, teasers or comments, not the article.
+    <main> is the page's related links, teasers or comments, not the article,
+    and so is the rest of a <main> around the <article> that holds them.
     The first <img> inside <article> or <main> stands in for a missing og:image.
 
     With full_text it also copies that <article> or <main>, the one whose
@@ -84,12 +85,13 @@ class _PageParser(HTMLParser):
         self.in_head = True
         self.skip = 0  # depth inside SKIPPED elements
         self.content = 0  # depth inside CONTENT elements
+        self.content_opened: list[int] = []  # how many content_paragraphs there were as each open one began
         self.buffer: list[str] | None = None  # the open <p>'s text
         self.paragraphs: list[str] = []
         self.content_paragraphs: list[str] = []  # those inside CONTENT elements
         self.words = 0  # in every paragraph
         self.content_words = 0  # in those inside CONTENT elements
-        self.content_done = False  # a CONTENT element with paragraphs has closed: later ones aren't the article
+        self.content_done = False  # the CONTENT element with the paragraphs has closed: later ones aren't the article
         self.content_image: str | None = None  # the first <img> inside CONTENT elements, as written
         self.json_ld: list[str] = []  # the text of each <script type="application/ld+json">
         self.ld_buffer: list[str] | None = None
@@ -109,6 +111,7 @@ class _PageParser(HTMLParser):
             self.skip += 1
         elif tag in CONTENT:
             self.content += 1
+            self.content_opened.append(len(self.content_paragraphs))
         elif tag == "p":
             self._close_paragraph()  # an unclosed <p> ends where the next begins
             if not self.skip:
@@ -133,12 +136,15 @@ class _PageParser(HTMLParser):
         elif tag in CONTENT:
             self._close_paragraph()
             self.content = max(0, self.content - 1)
-            if not self.content:
-                if self.content_paragraphs:
-                    self.content_done = True
-                else:  # only short text, a card or a byline: the article is further on
-                    self.content_words = 0
-                    self.blocks = []
+            opened = self.content_opened.pop() if self.content_opened else 0
+            # The innermost one holding every paragraph is the article: the rest
+            # of a <main> around an <article> is its most-read list and the like.
+            if self.content_paragraphs and not opened:
+                self.content_done = True
+            elif not self.content and not self.content_paragraphs:
+                # Only short text, a card or a byline: the article is further on.
+                self.content_words = 0
+                self.blocks = []
         elif tag == "p":
             self._close_paragraph()
 
@@ -211,6 +217,9 @@ class _PageParser(HTMLParser):
         them, and keeps the blocks in between whose text it holds, and the
         images. That leaves out the standfirst, disclosures, related stories
         and ads around the article.
+
+        The article ends with its last block of text: images after it are the
+        author's photo in a bio box, a promo or a loader.
         """
         if not self.content_paragraphs:
             return ""
@@ -234,6 +243,8 @@ class _PageParser(HTMLParser):
                 while last < len(blocks) - 1 and found[last + 1]:
                     last += 1
                 blocks = [blocks[i] for i in range(first, last + 1) if found[i] or not texts[i]]
+        while blocks and not TAG.sub("", blocks[-1]).strip():
+            blocks.pop()
         return "".join(blocks)
 
     def _close_paragraph(self) -> None:
