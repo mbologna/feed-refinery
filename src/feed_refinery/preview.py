@@ -133,6 +133,8 @@ class _PageParser(HTMLParser):
         if tag in SKIPPED:
             self.skip += 1
         elif tag in CONTENT:
+            if tag == "main":  # never inside navigation: what's still open is a <nav> the page didn't close
+                self.skip = 0
             self.content += 1
             self.content_opened.append(len(self.content_paragraphs))
         elif tag == "p":

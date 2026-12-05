@@ -251,6 +251,13 @@ def test_full_text_copies_the_article_with_its_safe_tags_only():
     assert parse_preview(ARTICLE, "https://example.com/post").content is None  # only asked for
 
 
+def test_main_ends_navigation_the_page_left_open():
+    page = f'<body><aside><nav><ul><li><a href="/">Menu</a></li></ul></div></div><main>{OPENING}</main></body>'
+    p = parse_preview(page, "https://example.com/", full_text=True)
+    assert p.content == OPENING
+    assert p.description == OPENING[3:-4]
+
+
 def test_full_text_needs_an_article_or_main_with_paragraphs():
     page = "<body><p>A paragraph long enough to be the opening of a page with no article element at all.</p></body>"
     assert parse_preview(page, "https://example.com/", full_text=True).content == ""
