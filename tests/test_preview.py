@@ -279,6 +279,50 @@ def test_full_text_ends_with_the_last_block_of_text():
     )
 
 
+BR_PAGE = """<body><article><h1>Title</h1>
+<div class="author">Written by <a href="/me">the author</a> on 1 December. <a href="#comments">3 Comments</a></div>
+<div class="content"><div><img src="/category.png" width="100" height="100"></div>
+ The opening paragraph, written without a p element, as some sites write all of theirs. <br /> <br />The
+second one, with <a href="/more">a link</a> in it.<br /><p align="center"><img src="/figure.jpg"></p>
+<br />The third one, after the figure.<br /><br />The last one, which the content element ends.</div>
+<div class="foot"><a href="#comments">3 Comments</a></div></article>
+<p>About the author: a bio long enough to be counted as the opening paragraph of the page.</p></body>"""
+
+
+def test_br_separated_text_is_the_article():
+    p = parse_preview(BR_PAGE, "https://example.com/news/a", full_text=True)
+    assert p.description == (
+        "The opening paragraph, written without a p element, as some sites write all of theirs.\n\n"
+        "The second one, with a link in it.\n\nThe third one, after the figure.\n\n"
+        "The last one, which the content element ends."
+    )
+    assert p.words == 37
+    assert parse_preview(BR_PAGE, "https://example.com/news/a").description == p.description  # without full_text
+    assert p.content == (
+        "<p>The opening paragraph, written without a p element, as some sites write all of theirs.</p>"
+        '<p>The second one, with <a href="https://example.com/more">a link</a> in it.</p>'
+        '<p><img src="https://example.com/figure.jpg" alt=""></p>'
+        "<p>The third one, after the figure.</p><p>The last one, which the content element ends.</p>"
+    )
+
+
+def test_loose_text_without_br_pair_is_left_out_but_not_its_images():
+    page = (
+        f"<body><article>{OPENING}"
+        '<figure><a href="/big.jpg"><img src="/figure.jpg"></a><figcaption>A caption.</figcaption></figure>'
+        "<div>Loose words with no break around them, a byline or a bio.</div><p>The end.</p></article></body>"
+    )
+    p = parse_preview(page, "https://example.com/", full_text=True)
+    assert p.content == f'{OPENING}<p><img src="https://example.com/figure.jpg" alt=""></p><p>The end.</p>'
+    assert p.description == OPENING[3:-4]
+
+
+def test_br_separated_text_in_an_unclosed_article():
+    page = f"<body><article>{OPENING[3:-4]}<br><br>And after it."
+    p = parse_preview(page, "https://example.com/", full_text=True)
+    assert p.content == f"{OPENING}<p>And after it.</p>"
+
+
 def test_full_text_keeps_a_nested_article_between_paragraphs():
     embed = "<article><p>An embedded post.</p></article>"
     page = f"<body><main>{OPENING}{embed}<p>The closing paragraph.</p></main></body>"
