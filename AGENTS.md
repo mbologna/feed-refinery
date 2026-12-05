@@ -15,6 +15,8 @@ The web editor lives in `src/feed_refinery/site/editor/`: plain HTML, CSS and Ja
 
 `tests/` holds the pytest suite. RSS fixtures live in `tests/fixtures/`.
 
+`benchmark/extraction.py` compares `full_text`'s extraction with other extractors on articles from public full-text feeds; the README has its results. It runs the Python extractors with uv in an environment of their own (`extract_python.py`) and the JavaScript ones with Node.js (`extract.mjs`, `package.json`), and caches pages in `.benchmark/`. Its feed list holds public sites only, none from the private feed list. Rerun it after a change to `preview.py` and update the README's table.
+
 ## Conventions
 
 - Conventional Commits, header at most 72 characters. The commit subjects
