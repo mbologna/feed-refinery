@@ -217,6 +217,9 @@ class _PageParser(HTMLParser):
         them, and keeps the blocks in between whose text it holds, and the
         images. That leaves out the standfirst, disclosures, related stories
         and ads around the article.
+
+        The article ends with its last block of text: images after it are the
+        author's photo in a bio box, a promo or a loader.
         """
         if not self.content_paragraphs:
             return ""
@@ -240,6 +243,8 @@ class _PageParser(HTMLParser):
                 while last < len(blocks) - 1 and found[last + 1]:
                     last += 1
                 blocks = [blocks[i] for i in range(first, last + 1) if found[i] or not texts[i]]
+        while blocks and not TAG.sub("", blocks[-1]).strip():
+            blocks.pop()
         return "".join(blocks)
 
     def _close_paragraph(self) -> None:

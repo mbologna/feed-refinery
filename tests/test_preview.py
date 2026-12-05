@@ -270,6 +270,15 @@ def test_full_text_ends_with_the_article_inside_main():
     assert parse_preview(page, "https://example.com/", full_text=True).content == OPENING
 
 
+def test_full_text_ends_with_the_last_block_of_text():
+    bio = '<div class="author-bio"><a href="/author/"><img src="/headshot.jpg"></a><div>The author writes.</div></div>'
+    page = f'<body><article><img src="/lead.jpg">{OPENING}<img src="/middle.jpg"><p>The end.</p>{bio}</article></body>'
+    assert parse_preview(page, "https://example.com/", full_text=True).content == (
+        f'<p><img src="https://example.com/lead.jpg" alt=""></p>{OPENING}'
+        '<p><img src="https://example.com/middle.jpg" alt=""></p><p>The end.</p>'
+    )
+
+
 def test_full_text_keeps_a_nested_article_between_paragraphs():
     embed = "<article><p>An embedded post.</p></article>"
     page = f"<body><main>{OPENING}{embed}<p>The closing paragraph.</p></main></body>"
