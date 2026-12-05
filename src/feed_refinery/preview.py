@@ -50,6 +50,10 @@ JSON_LD = "application/ld+json"
 ARTICLE_BLOCKS = {"p", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre"}
 ARTICLE_INLINE = {"a", "strong", "b", "em", "i", "code"}
 CHROME = {"button", "svg"}
+# Tags that keep loose text going: the article's text outside any block, which
+# some pages split into paragraphs with <br><br> alone.
+LOOSE_INLINE = ARTICLE_INLINE | {"span", "u", "s", "sub", "sup", "small", "mark", "abbr", "cite", "q", "time", "font"}
+VOID = {"br", "img", "wbr"}  # neither begin nor end it: <br /> reaches the parser as a start and an end tag
 EMPTY = re.compile(rf"<({'|'.join(sorted(ARTICLE_BLOCKS | ARTICLE_INLINE))})(?: [^>]*)?>\s*</\1>")
 SPACES = re.compile(r"\s+")
 TAG = re.compile(r"<[^>]*>")
@@ -67,6 +71,9 @@ class _PageParser(HTMLParser):
     <main> is the page's related links, teasers or comments, not the article,
     and so is the rest of a <main> around the <article> that holds them.
     The first <img> inside <article> or <main> stands in for a missing og:image.
+    Text inside them but outside any block is a paragraph too when a
+    <br><br> comes right before or after it: pages that write their paragraphs
+    that way have no <p>. Without one it's a byline, a caption or a bio.
 
     With full_text it also copies that <article> or <main>, the one whose
     paragraphs make the excerpt, as HTML made of ARTICLE_BLOCKS and
@@ -86,7 +93,11 @@ class _PageParser(HTMLParser):
         self.skip = 0  # depth inside SKIPPED elements
         self.content = 0  # depth inside CONTENT elements
         self.content_opened: list[int] = []  # how many content_paragraphs there were as each open one began
-        self.buffer: list[str] | None = None  # the open <p>'s text
+        self.buffer: list[str] | None = None  # the open <p>'s text, or the loose text's
+        self.loose = False  # in loose text, which ends at a <br><br> or a tag outside LOOSE_INLINE
+        self.loose_after_pair = False  # the loose text began right after a <br><br>
+        self.brs = 0  # <br>s in a row, with nothing but whitespace between them
+        self.block_depth = 0  # depth inside ARTICLE_BLOCKS elements other than <p>: no loose text there
         self.paragraphs: list[str] = []
         self.content_paragraphs: list[str] = []  # those inside CONTENT elements
         self.words = 0  # in every paragraph
@@ -97,6 +108,18 @@ class _PageParser(HTMLParser):
         self.ld_buffer: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "br":
+            self.brs += 1
+            if self.loose and self.brs == 2:
+                self._end_loose(paired=True)
+        elif tag in LOOSE_INLINE:
+            self._start_loose()
+        elif tag not in VOID:
+            if self.loose:
+                self._end_loose(paired=False)
+            self.brs = 0
+        if tag in ARTICLE_BLOCKS and tag != "p":
+            self.block_depth += 1
         if tag == "body":
             self.in_head = False
         elif tag == "meta" and self.in_head:
@@ -124,6 +147,10 @@ class _PageParser(HTMLParser):
             self._copy_start(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
+        if self.loose and tag not in LOOSE_INLINE | VOID:
+            self._end_loose(paired=False)
+        if tag in ARTICLE_BLOCKS and tag != "p":
+            self.block_depth = max(0, self.block_depth - 1)
         if self.full_text:
             self._copy_end(tag)
         if tag == "script" and self.ld_buffer is not None:
@@ -145,12 +172,17 @@ class _PageParser(HTMLParser):
                 # Only short text, a card or a byline: the article is further on.
                 self.content_words = 0
                 self.blocks = []
+            if not self.content:
+                self.block_depth = 0  # unclosed <li>s and the like don't outlast the element
         elif tag == "p":
             self._close_paragraph()
 
     def handle_data(self, data: str) -> None:
         if self.ld_buffer is not None:
             self.ld_buffer.append(data)
+        if data.strip():
+            self._start_loose()
+            self.brs = 0
         if self.buffer is not None and not self.skip:
             self.buffer.append(data)
         if self.full_text and self.open_tags and self._copying:
@@ -160,6 +192,41 @@ class _PageParser(HTMLParser):
     def _copying(self) -> bool:
         """Whether the parser is inside the article, outside the elements it leaves out."""
         return bool(self.content) and not self.content_done and not self.skip and not self.chrome
+
+    def _start_loose(self) -> None:
+        """Begin loose text, if the parser is in the article and outside any block."""
+        if self.loose or self.buffer is not None or self.block_depth or not self.content or self.content_done:
+            return
+        if self.skip or self.chrome:
+            return
+        self.loose, self.loose_after_pair, self.brs = True, self.brs >= 2, 0
+        self.buffer = []
+        if self.full_text:
+            self._open("p")
+
+    def _end_loose(self, paired: bool) -> None:
+        """End loose text: a paragraph when a <br><br> is right before or after it, else left out."""
+        self.loose = False
+        keep = paired or self.loose_after_pair
+        if keep:
+            self._close_paragraph()
+        else:
+            self.buffer = None
+        if not self.open_tags:
+            return
+        if keep:
+            while self.block and (self.block[-1] == "<br>" or not self.block[-1].strip()):
+                self.block.pop()
+            if len(self.block) > 1:  # escaped text never starts with "<": trim it, not tags
+                first, last = 1, len(self.block) - 1
+                if not self.block[first].startswith("<"):
+                    self.block[first] = self.block[first].lstrip()
+                if not self.block[last].startswith("<"):
+                    self.block[last] = self.block[last].rstrip()
+            self._close_to(None)
+        else:  # its text is left out, as outside any block, but not its images
+            self.blocks += [f"<p>{piece}</p>" for piece in self.block if piece.startswith("<img ")]
+            self.block, self.open_tags = [], []
 
     def _copy_start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in CHROME:
@@ -261,6 +328,8 @@ class _PageParser(HTMLParser):
 
     def close(self) -> None:
         super().close()
+        if self.loose:
+            self._end_loose(paired=False)
         self._close_paragraph()
         self._close_to(None)
 
