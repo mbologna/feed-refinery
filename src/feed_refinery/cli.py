@@ -8,18 +8,37 @@ import datetime as dt
 import importlib.resources
 import io
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
-from . import HEALTH_NAME, PAGE_URL, STATE_NAME, USER_AGENT, comments, config, kv, preview, rss, source, state
+from . import (
+    HEALTH_NAME,
+    LABELS_NAME,
+    PAGE_URL,
+    STATE_NAME,
+    USER_AGENT,
+    classify,
+    comments,
+    config,
+    feedly,
+    kv,
+    labels,
+    preview,
+    rss,
+    source,
+    state,
+)
 from .feed import last_build_date, plural, render_digest, render_feed, render_rss_feed
 from .page import render_page
 
 IMAGE_RATE_FLOOR = 0.3  # below this share of items with an image, something is blocking or broken
 # A feed is not ok while its query (HN) or one of its sources (RSS) last answered longer ago than this.
 MAX_AGE = 3 * 3600
+LABELS_MAX_AGE = 86400  # the labels are not ok while Feedly last answered longer ago than this
 
 
 def feed_url(page_url: str, file: str) -> str:
@@ -44,7 +63,7 @@ def fetch_rss(feeds: list[config.Rss], current: state.State) -> dict[str, dict[s
             key = (url, etag, modified, feed.json)
             if key not in shared:
                 try:
-                    shared[key] = rss.fetch(url, etag, modified, feed.json)
+                    shared[key] = rss.fetch(config.expand(url), etag, modified, feed.json)
                 # Any error: the source keeps the items it had while the others refresh.
                 except Exception as e:
                     shared[key] = e
@@ -67,8 +86,15 @@ def wanted(stories: list[source.Story], exclude_titles: tuple) -> list[source.St
     return [s for s in stories if not any(p.search(s.title) for p in exclude_titles)]
 
 
-def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now: dt.datetime) -> None:
-    """Write every configured feed, state.json and index.html into output_dir."""
+def build(
+    config_path: Path, output_dir: Path, page_url: str, previous: str, now: dt.datetime, previous_labels: str = ""
+) -> None:
+    """Write every configured feed, state.json and index.html into output_dir, and labels.json when there are labels.
+
+    With FEEDLY_TOKEN set, the labels ledger learns what was saved and read
+    since its last refresh (labels.py), and the scored feeds decide on their
+    new items (classify.py).
+    """
     conf = config.load(config_path)
     feeds = conf.feeds
     current = state.load(previous)
@@ -158,15 +184,34 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
         for url, error in failed:
             print(f"  {url}: {error}")
 
+    ledger = labels.load(previous_labels)
+    token = os.environ.get("FEEDLY_TOKEN")
+    if token:
+        added = labels.refresh(ledger, feedly.Feedly(token), page_url, stamp)
+        print(f"labels: {added} new, {ledger.positives} saved, {ledger.negatives} read")
+        if ledger.error:
+            print(f"::warning::labels: Feedly {'rejected the token' if ledger.error == 'auth' else 'unreachable'}")
+    model = classify.train(ledger.examples.values()) if conf.scored else None
+    classify.decide(current, conf.scored, model, ledger, stamp)
+
     output_dir.mkdir(parents=True, exist_ok=True)
     health: dict = {"built": stamp, "feeds": {}, "digests": {}, "rss": {}}
     for feed in feeds:
         seen = current.feeds[feed.file]
-        items = [(current.stories[sid], t) for sid, t in seen.items()]
+        held = [(sid, current.stories[sid], t) for sid, t in seen.items()]
         if feed.exclude_paywalled:
-            items = [(e, t) for e, t in items if not state.held_back(e)]
-        document = render_feed(feed, items, feed_url(page_url, feed.file), now)
+            held = [(sid, e, t) for sid, e, t in held if not state.held_back(e)]
+        shown = {sid: classify.shown(current, feed, sid) for sid, _, _ in held}
+        items = [(e, t) for sid, e, t in held if shown[sid] != "rest"]
+        starred = {sid for sid, verdict in shown.items() if verdict == "star"}
+        document = render_feed(feed, items, feed_url(page_url, feed.file), now, starred)
         (output_dir / feed.file).write_bytes(document)
+        if feed.rest_file:
+            rest = [(e, t) for sid, e, t in held if shown[sid] == "rest"]
+            rest_feed = replace(feed, title=feed.rest_title)
+            (output_dir / feed.rest_file).write_bytes(
+                render_feed(rest_feed, rest, feed_url(page_url, feed.rest_file), now)
+            )
         images = sum(1 for e, _ in items if e.preview and e.preview.image)
         excerpts = sum(1 for e, _ in items if (e.preview and e.preview.description) or e.story.text)
         print(f"{feed.file}: {len(items)} items, {images} with an image, {excerpts} with an excerpt")
@@ -178,6 +223,8 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
             "ok": last_ok is not None and stamp - last_ok <= MAX_AGE,
             "last_ok": last_ok,
         }
+        if feed.score != "off":
+            health["feeds"][feed.file]["score"] = score_health(feed, shown, current, ledger)
         if len(items) >= 10 and images < IMAGE_RATE_FLOOR * len(items):
             # A GitHub Actions annotation: shows on the run's summary page.
             print(f"::warning::{feed.file}: only {images} of {len(items)} items have an image")
@@ -195,9 +242,17 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
         health["digests"][digest.file] = {"days": len(entries)}
     for rss_feed in conf.rss:
         known = current.rss[rss_feed.file]
-        rss_entries = [e for e in known.items.values() if state.visible(rss_feed, e, floor)]
-        document = render_rss_feed(rss_feed, rss_entries, feed_url(page_url, rss_feed.file), now)
+        keyed = [(k, e) for k, e in known.items.items() if state.visible(rss_feed, e, floor)]
+        shown = {k: classify.shown(current, rss_feed, k) for k, _ in keyed}
+        rss_entries = [e for k, e in keyed if shown[k] != "rest"]
+        starred = {e.item.guid for k, e in keyed if shown[k] == "star"}
+        document = render_rss_feed(rss_feed, rss_entries, feed_url(page_url, rss_feed.file), now, starred)
         (output_dir / rss_feed.file).write_bytes(document)
+        if rss_feed.rest_file:
+            rest_entries = [e for k, e in keyed if shown[k] == "rest"]
+            rest_rss = replace(rss_feed, title=rss_feed.rest_title)
+            rest_url = feed_url(page_url, rss_feed.rest_file)
+            (output_dir / rss_feed.rest_file).write_bytes(render_rss_feed(rest_rss, rest_entries, rest_url, now))
         images = sum(1 for e in rss_entries if e.image)
         excerpts = sum(1 for e in rss_entries if e.excerpt)
         last_ok = known.last_ok(rss_feed)
@@ -211,8 +266,22 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
             "last_ok": last_ok,
             "sources_failed": failing,
         }
+        if rss_feed.score != "off":
+            health["rss"][rss_feed.file]["score"] = score_health(rss_feed, shown, current, ledger)
         if rss_feed.enrich and len(rss_entries) >= 10 and images < IMAGE_RATE_FLOOR * len(rss_entries):
             print(f"::warning::{rss_feed.file}: only {images} of {len(rss_entries)} items have an image")
+    if token or ledger.examples:
+        fresh = ledger.last_ok is not None and stamp - ledger.last_ok <= LABELS_MAX_AGE
+        health["labels"] = {
+            "ok": fresh and ledger.error is None,
+            "last_ok": ledger.last_ok,
+            "error": ledger.error,
+            "saved": ledger.positives,
+            "read": ledger.negatives,
+        }
+        (output_dir / LABELS_NAME).write_bytes(ledger.to_json())
+    if conf.scored:
+        health["classify"] = classify.evaluate(ledger.examples.values())
     # For outside monitoring: when the build ran and how the feeds look.
     (output_dir / HEALTH_NAME).write_text(json.dumps(health, indent=2) + "\n", encoding="utf-8")
     (output_dir / STATE_NAME).write_bytes(current.to_json())
@@ -222,8 +291,24 @@ def build(config_path: Path, output_dir: Path, page_url: str, previous: str, now
         if asset.is_file():
             (output_dir / asset.name).write_bytes(asset.read_bytes())
     published: list[config.Feed | config.Digest | config.Rss] = [*feeds, *conf.digests, *conf.rss]
-    page = render_page([(f, feed_url(page_url, f.file)) for f in published])
+    pages = [(f, feed_url(page_url, f.file)) for f in published]
+    pages += [(replace(f, title=f.rest_title), feed_url(page_url, f.rest_file)) for f in conf.scored if f.rest_file]
+    page = render_page(pages)
     (output_dir / "index.html").write_text(page, encoding="utf-8")
+
+
+def score_health(
+    feed: config.Feed | config.Rss, shown: dict[str, str], current: state.State, ledger: labels.Ledger
+) -> dict:
+    """A scored feed's line in health.json: its mode, what it shows now, and how its decisions did. No titles."""
+    verdicts = list(shown.values())
+    decisions = current.decisions.get(feed.file, {}).values()
+    return {
+        "mode": feed.score,
+        "starred": verdicts.count("star"),
+        "rest": verdicts.count("rest"),
+        **classify.measure(decisions, ledger),
+    }
 
 
 def check(config_path: Path, page_url: str, max_age: dt.timedelta, now: dt.datetime) -> bool:
@@ -262,7 +347,9 @@ def check_config(config_path: Path) -> None:
         print(f"  {file}")
 
 
-def quiet_build(config_path: Path, output_dir: Path, page_url: str, previous: str, now: dt.datetime) -> int:
+def quiet_build(
+    config_path: Path, output_dir: Path, page_url: str, previous: str, now: dt.datetime, previous_labels: str = ""
+) -> int:
     """build() with its log kept back: only totals, for a public CI log of a private feeds.toml.
 
     The log names feeds, sources and article URLs, and so would an error
@@ -272,7 +359,7 @@ def quiet_build(config_path: Path, output_dir: Path, page_url: str, previous: st
     log = io.StringIO()
     try:
         with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
-            build(config_path, output_dir, page_url, previous, now)
+            build(config_path, output_dir, page_url, previous, now, previous_labels)
     except config.ConfigError:
         print("feeds.toml is invalid: run check-config on it", file=sys.stderr)
         return 2
@@ -288,6 +375,11 @@ def quiet_build(config_path: Path, output_dir: Path, page_url: str, previous: st
         plural(len(health.get("rss", {})), "RSS feed"),
     ]
     print(f"built {', '.join(counts)}: {plural(items, 'item')}, {stale} stale")
+    if found := health.get("labels"):
+        measured = health.get("classify") or {}
+        auc = f", AUC {measured['auc']}" if measured.get("auc") is not None else ""
+        state_word = "ok" if found["ok"] else f"not ok ({found['error'] or 'stale'})"
+        print(f"labels {state_word}: {found['saved']} saved, {found['read']} read{auc}")
     warnings = log.getvalue().count("::warning::")
     if warnings:
         print(f"::warning::{plural(warnings, 'warning')}; the details stay out of this log")
@@ -348,6 +440,10 @@ def main(argv: list[str] | None = None) -> int:
         "--previous-state",
         help="path of the previous state.json; an empty string starts fresh (default: state.json in --output-dir)",
     )
+    b.add_argument(
+        "--previous-labels",
+        help="path of the previous labels.json; an empty string starts fresh (default: labels.json in --output-dir)",
+    )
     b.add_argument("--quiet", action="store_true", help="print totals only, for a public log: no feed, source or URL")
 
     pub = sub.add_parser("kv-publish", help="write a build to Workers KV, only what changed (env: CLOUDFLARE_*)")
@@ -373,9 +469,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "build":
             default = str(args.output_dir / STATE_NAME)
             previous = default if args.previous_state is None else args.previous_state
+            default = str(args.output_dir / LABELS_NAME)
+            known = default if args.previous_labels is None else args.previous_labels
             if args.quiet:
-                return quiet_build(args.config, args.output_dir, args.page_url, previous, now)
-            build(args.config, args.output_dir, args.page_url, previous, now)
+                return quiet_build(args.config, args.output_dir, args.page_url, previous, now, known)
+            build(args.config, args.output_dir, args.page_url, previous, now, known)
             return 0
         if args.command == "kv-publish":
             return publish(args.output_dir, args.config, now)

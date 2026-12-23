@@ -66,6 +66,7 @@ A `feeds.toml` lists the feeds; [`examples/feeds.toml`](examples/feeds.toml) has
 - `exclude_paywalled`: `true` hides the stories whose page's [JSON-LD](https://developers.google.com/search/docs/appearance/structured-data/paywalled-content) says `"isAccessibleForFree": false` (default `false`). Every story's page is read for its preview anyway; a story is held back until its page has been read, and one whose page fails three times shows. A page without the marker counts as free.
 - `site`: the website the feed is about (default `https://news.ycombinator.com/`). It is the channel's `<link>`, which Feedly takes a feed's icon from, so each feed shows its source's icon rather than one shared by every feed here.
 - `icon`: the channel's `<image>`, for readers that show it (default the site's `/favicon.ico`).
+- `score`, `star_top`, `rest_below`, `rest_file`: [save prediction](#save-prediction) (default `"off"`).
 
 Each `[[digest]]` table publishes one item per UTC day, listing that day's top stories by points, each with its image, the first paragraph of its excerpt (up to about 500 characters), then its reading time and counts:
 
@@ -81,7 +82,7 @@ In an HN feed, an item's `pubDate` is when that feed first listed the story, not
 Each `[[rss]]` table publishes items from other feeds:
 
 - `file`, `title`: as for an HN feed.
-- `source`: the URL of an RSS or Atom feed; or `sources`, a list of them, merged into one feed. A table has one or the other.
+- `source`: the URL of an RSS or Atom feed; or `sources`, a list of them, merged into one feed. A table has one or the other. A private source's token can stay out of `feeds.toml`: write `${SOURCE_TOKEN}` (or any `${SOURCE_…}` name) in the URL, and the build puts in that environment variable, set from a GitHub secret of the same name in CI. Only `SOURCE_` names are allowed, so a feed list can't send the build's other secrets anywhere. The editor's preview can't fetch such a source.
 - `json`: for a site with no feed, whose page loads its posts from a JSON API: the sources are JSON documents, and this inline table says where the items are. `items` is the dotted path to the list (`"results"`, `"data.posts"`); `title` and `link`, and optionally `date`, `summary`, `author` and `image`, are paths within each item. `date_format` is a [strptime pattern](https://docs.python.org/3/library/datetime.html#format-codes) for the date; without one, ISO 8601 or Unix seconds. Links resolve against the source's URL, a date without a time is its midnight UTC, and an item without a title or a link is skipped. Filters, merging and enrichment work as for RSS.
 - `include_categories`, `exclude_categories`: categories, matched against the whole category, ignoring case.
 - `include_sections`, `exclude_sections`: sections, matched like categories but only against the item's first category, for sites that list the section first and then free-form tags reusing section names. Check the site first: a feed that lists categories alphabetically has no section first, and the URL path (`exclude_links`) is the filter to use.
@@ -98,6 +99,7 @@ Each `[[rss]]` table publishes items from other feeds:
 - `max_items`: the most items the feed holds, newest first by the source's dates (default 100).
 - `keep_days`: how long an item stays once no source lists it (default 7), below.
 - `dedupe`: `"link"` (default) or `"link+title"`, below.
+- `score`, `star_top`, `rest_below`, `rest_file`: [save prediction](#save-prediction), as for an HN feed.
 
 The filters apply in two steps. The includes come first: an item must match every include list the table sets, any entry of each, and the patterns of each narrowed category it has. The excludes then drop an item that matches any entry of any exclude list. Changing a filter applies to the items the feed already holds on the next build.
 
@@ -161,6 +163,27 @@ The copy the feed first saw stays, so its guid holds across builds. Among copies
 
 A push to `main` republishes the feeds. An unknown key, a wrong type, a regular expression that doesn't compile or a duplicate `file` fails the build.
 
+## Save prediction
+
+A feed with `score` learns from what you save in Feedly which of its items you're likely to save, and marks them: `★ ` in front of the title of the likely ones, and, with a `rest_file`, the unlikely ones moved to a feed of their own, so nothing is lost.
+
+- `score`: `"off"` (default), `"shadow"` or `"on"`. `"shadow"` scores the items and measures how that went in `health.json`, without changing the feed; `"on"` marks them.
+- `star_top`: the share of the feed's items, by score, that get the star (default `0.2`).
+- `rest_below`: the share moved to `rest_file` (default `0`, none).
+- `rest_file`: the file of the rest feed, titled as the feed with ": the rest". Required with `rest_below` and `score = "on"`.
+
+The build learns from Feedly, read only, with a [developer token](https://feedly.com/i/console) in `FEEDLY_TOKEN`. Every 2 hours it asks Feedly for the entries you saved and the ones you read, from any feed, and adds them to `labels.json`: saved ones as saves, read and unsaved ones as not. An entry once saved stays a save, though it shows unsaved later, as when another tool opens it and unsaves it. Feedly keeps an entry's read state for about 30 days, so `labels.json` is the only lasting copy; the first run reads what Feedly still remembers. It holds no token: the query of a Feedly feed URL is dropped.
+
+The model is naive Bayes over the title's words and the article's site, with the feed's own save rate pulled toward the overall rate while it has few labels; it's rebuilt from `labels.json` on every build. It needs 20 saved and 20 unsaved entries before it scores anything. A feed decides on each item once, when it first lists it, so an item never changes title or moves between feeds once readers have it; on the first build that scores a feed, the items it already holds are only measured. The cutoffs come from the scores of what the feed listed in the last 14 days, or from its labelled entries' scores while it has fewer than 50.
+
+`health.json` reports:
+
+- `labels`: `ok`, false when Feedly rejected the token (`error` `"auth"`), couldn't be reached, or last answered more than a day ago; and the counts of saved and read entries.
+- `classify`: the model's `auc` on the newest fifth of the labels, trained on the rest: the chance a saved entry scores above an unsaved one, where 0.5 is chance.
+- each scored feed's `score`: its mode, how many items it stars and moves now, and, over its decisions you've since read or saved, `star_precision` (the share of starred items you saved), `star_recall` (the share of your saves that were starred) and `rest_lost_saves` (the share of your saves that went, or in shadow mode would have gone, to the rest feed).
+
+Start a feed in shadow mode, and set `rest_below` only once `rest_lost_saves` is low.
+
 ## Editor
 
 <https://feeds.michelebologna.net/editor/> edits the private `feeds.toml` in the browser: every `[[feed]]`, `[[digest]]` and `[[rss]]` table, with each feed's item count, images, last good fetch and subscription URL. You can add, duplicate, delete and rename feeds, and change any key. The editor checks every change with the build's own code and messages, so a regular expression that doesn't compile or a duplicate `file` is refused before anything is saved.
@@ -210,15 +233,16 @@ This repository and its Actions logs are public, and the feed list isn't, so:
 
 A build:
 
-1. Reads the previous run's `state.json` from KV (`feed-refinery kv-get`). It holds every listed story with its preview, and when each feed first listed it.
+1. Reads the previous run's `state.json` and `labels.json` from KV (`feed-refinery kv-get`). The state holds every listed story with its preview, and when each feed first listed it; the labels what you saved and read in Feedly.
 2. Asks the [Algolia HN API](https://hn.algolia.com/api), the one hnrss uses, for each feed's stories. Feeds that share a query share one request. A ranked feed first reads `topstories.json` from the [HN API](https://github.com/HackerNews/API), then asks Algolia for those ids, 100 per request.
 3. Then refreshes the counts of the stories a feed still holds but the API no longer lists for it (off the front page, out of the ranking), 100 per request.
 4. Fetches the previews still missing, eight pages at a time: the first 512 KB of each, with a 10-second timeout. It retries a failed page on the next two runs, except for permanent errors such as `403` and `404`.
 5. Looks up the top comment of every listed story that has comments, at most every 2 hours per story: the first live reply in the story's `kids` from the HN API, which lists them in HN's order.
 6. Fetches every RSS source with a conditional GET (`If-None-Match`, `If-Modified-Since`), a 30-second timeout and one retry after a network error; a source that two feeds share is fetched once. A `304` keeps what the source listed before, unless the feed's filters changed since the last build: then every source is fetched in full, so the items the feed holds are judged again. It reads the feed with [feedparser](https://github.com/kurtmckee/feedparser), filters and merges the items, then fetches the previews they lack, with the same retry rules as step 4.
-7. Writes each feed, `state.json` and `health.json`, then publishes them to KV.
+7. With `FEEDLY_TOKEN`, asks Feedly what you saved and read, at most every 2 hours, and scores the new items of the scored feeds ([Save prediction](#save-prediction)).
+8. Writes each feed, `state.json`, `labels.json` and `health.json`, then publishes them to KV.
 
-**Publishing to KV** writes only what changed. Each key's metadata holds the hash of its document without `lastBuildDate`, so one list request tells which feeds changed. The HN feeds change on every build (their items show points, comments and age), the RSS feeds only when their items do, and `state.json` and `health.json` are written every time: about 330 writes a day for 17 feeds. A feed no longer in `feeds.toml` is deleted from KV.
+**Publishing to KV** writes only what changed. Each key's metadata holds the hash of its document without `lastBuildDate`, so one list request tells which feeds changed. The HN feeds change on every build (their items show points, comments and age), the RSS feeds only when their items do, and `state.json` and `health.json` are written every time: about 330 writes a day for 17 feeds. `labels.json` is written when it changed, at most every 2 hours. A feed no longer in `feeds.toml` is deleted from KV.
 
 The free plan allows 1,000 writes a day (reset at 00:00 UTC) for the whole account, shared with any other Worker that writes to KV, so each run spends within a budget. It takes the account's writes so far (from the GraphQL Analytics API, with `CLOUDFLARE_ANALYTICS_TOKEN`) and sets aside the other writers' writes until midnight, at the rate they wrote so far, two writes for every later run, and a margin of 50. Within what's left it writes every changed feed while that's no more than this run's share of the day's rest (`mode` `all`). Past that it writes the feeds with a new item first, then refreshes that only change counts within the share (`items`). With no room for feeds it writes only `state.json` and `health.json` (`frozen`), and with not even that, nothing (`none`). A feed not written keeps serving its last version. A write refused for the daily limit stops the run, which fails. `health.json` records the account's writes, the other writers' rate and the mode under `kv`. `kv.guard` is true outside `all`, and `/health` reports it. Without the analytics token the budget counts only the build's own writes, which is right for a namespace in an account of its own.
 

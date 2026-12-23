@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -13,6 +14,11 @@ from urllib.parse import urljoin, urlsplit
 from . import STATE_NAME
 
 FILE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\.xml$")
+# ${SOURCE_…} in a source URL: a secret the build's environment holds, such as
+# a private feed's token, so feeds.toml never carries it. Only SOURCE_ names,
+# so a feed list can't send the build's other secrets to a site.
+PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
+SOURCE_VAR = re.compile(r"^SOURCE_[A-Z0-9_]+$")
 
 
 class ConfigError(ValueError):
@@ -46,10 +52,23 @@ class _Site:
 
 
 DEDUPE = ("link", "link+title")
+SCORE = ("off", "shadow", "on")
+
+
+class _Scored:
+    """A feed whose items classify.py scores: stars the likely ones, and moves the unlikely ones to a rest feed."""
+
+    title: str
+    score: str
+    rest_file: str | None
+
+    @property
+    def rest_title(self) -> str:
+        return f"{self.title}: the rest"
 
 
 @dataclass(frozen=True)
-class Feed(_Site):
+class Feed(_Site, _Scored):
     file: str
     title: str
     tags: str
@@ -62,6 +81,10 @@ class Feed(_Site):
     exclude_titles: tuple[re.Pattern[str], ...] = ()  # regular expressions searched in each story's title
     site: str | None = None  # Hacker News when unset
     icon: str | None = None  # the site's /favicon.ico when unset
+    score: str = "off"  # "shadow" scores and measures without changing the feed; "on" acts
+    star_top: float = 0.2  # the share of items, by score, whose title gets a star
+    rest_below: float = 0.0  # the share moved to rest_file; 0 moves none
+    rest_file: str | None = None
 
     @property
     def follows_front_page(self) -> bool:
@@ -98,7 +121,7 @@ class JsonFields:
 
 
 @dataclass(frozen=True)
-class Rss(_Site):
+class Rss(_Site, _Scored):
     """Items from one or more RSS or Atom feeds, filtered, merged and enriched."""
 
     file: str
@@ -138,6 +161,10 @@ class Rss(_Site):
     source_titles: tuple[tuple[str, str], ...] = ()
     site: str | None = None  # the first source's site when unset
     icon: str | None = None  # the site's /favicon.ico when unset
+    score: str = "off"  # as for Feed
+    star_top: float = 0.2
+    rest_below: float = 0.0
+    rest_file: str | None = None
 
     def default_site(self) -> str:
         return _origin(self.sources[0])
@@ -168,7 +195,15 @@ class Config:
 
     @property
     def files(self) -> list[str]:
-        return [f.file for f in self.feeds] + [d.file for d in self.digests] + [r.file for r in self.rss]
+        """Every published file, the rest feeds included."""
+        scored: list[Feed | Rss] = [*self.feeds, *self.rss]
+        rest = [f.rest_file for f in scored if f.rest_file]
+        return [f.file for f in self.feeds] + [d.file for d in self.digests] + [r.file for r in self.rss] + rest
+
+    @property
+    def scored(self) -> list[Feed | Rss]:
+        tables: list[Feed | Rss] = [*self.feeds, *self.rss]
+        return [f for f in tables if f.score != "off"]
 
     @property
     def hacker_news_floor(self) -> int:
@@ -213,6 +248,36 @@ def _whole(where: str, key: str, value: object, low: int, high: int | None = Non
         raise ConfigError(f"{where}: {key} must be a whole number {bounds}")
 
 
+SCORING = ("score", "star_top", "rest_below", "rest_file")
+
+
+def _share(where: str, key: str, value: object) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool) or not 0 <= value <= 1:
+        raise ConfigError(f"{where}: {key} must be a number from 0 to 1")
+    return float(value)
+
+
+def _parse_scoring(where: str, table: dict, used: list[str]) -> dict:
+    """The scoring keys of a [[feed]] or [[rss]] table, checked; rest_file is added to used."""
+    options: dict = {}
+    if "score" in table:
+        if table["score"] not in SCORE:
+            raise ConfigError(f"{where}: score must be one of: {', '.join(repr(s) for s in SCORE)}")
+        options["score"] = table["score"]
+    for key in ("star_top", "rest_below"):
+        if key in table:
+            options[key] = _share(where, key, table[key])
+    if options.get("star_top", 0.2) + options.get("rest_below", 0.0) > 1:
+        raise ConfigError(f"{where}: star_top and rest_below add up to more than 1")
+    if options.get("rest_below") and options.get("score") == "on" and "rest_file" not in table:
+        raise ConfigError(f"{where}: rest_below needs rest_file, the feed its items move to")
+    if "rest_file" in table:
+        _check_file(where, table["rest_file"], [*used, str(table.get("file"))])
+        used.append(table["rest_file"])
+        options["rest_file"] = table["rest_file"]
+    return options
+
+
 def _parse_feed(where: str, table: dict, used: list[str]) -> Feed:
     unknown = set(table) - KNOWN
     if unknown:
@@ -238,7 +303,7 @@ def _parse_feed(where: str, table: dict, used: list[str]) -> Feed:
     _check_urls(where, table)
     if "exclude_titles" in table:
         table = {**table, "exclude_titles": _patterns(where, "exclude_titles", table["exclude_titles"])}
-    return Feed(**table)
+    return Feed(**{**table, **_parse_scoring(where, table, used)})
 
 
 def _parse_digest(where: str, table: dict, used: list[str]) -> Digest:
@@ -268,6 +333,26 @@ RSS_PATTERNS = ("include_titles", "exclude_titles", "include_links", "exclude_li
 RSS_FLAGS = ("enrich", "exclude_paywalled", "exclude_on_hacker_news", "full_text")
 MAX_RSS_ITEMS = 1000
 MAX_KEEP_DAYS = 365
+
+
+def expand(url: str) -> str:
+    """A source URL with each ${SOURCE_…} replaced by that environment variable. Raises LookupError, naming the
+    variable and never its value, when one is unset."""
+
+    def value(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if not os.environ.get(name):
+            raise LookupError(f"set {name}")
+        return os.environ[name]
+
+    return PLACEHOLDER.sub(value, url)
+
+
+def _check_placeholders(where: str, sources: list[str]) -> None:
+    for source in sources:
+        for name in PLACEHOLDER.findall(source):
+            if not SOURCE_VAR.match(name):
+                raise ConfigError(f"{where}: a source can name only ${{SOURCE_…}} variables, not ${{{name}}}")
 
 
 def _web_url(value: object) -> bool:
@@ -317,6 +402,7 @@ def _parse_rss(where: str, table: dict, used: list[str]) -> Rss:
             raise ConfigError(f"{where}: sources must be a non-empty list of http or https URLs")
         if len(set(sources)) < len(sources):
             raise ConfigError(f"{where}: sources lists a URL twice")
+    _check_placeholders(where, sources)
     options: dict = {}
     for key in RSS_WORDS:
         if key in table:
@@ -358,6 +444,7 @@ def _parse_rss(where: str, table: dict, used: list[str]) -> Rss:
         if key in table:
             options[key] = table[key]
     _check_file(where, table["file"], used)
+    options.update(_parse_scoring(where, table, used))
     return Rss(file=table["file"], title=table["title"], sources=tuple(sources), **options)
 
 

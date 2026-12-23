@@ -6,4 +6,5 @@
 PAGE_URL = "https://feeds.michelebologna.net/"
 STATE_NAME = "state.json"
 HEALTH_NAME = "health.json"
+LABELS_NAME = "labels.json"  # what you saved and read in Feedly, for the scored feeds (labels.py)
 USER_AGENT = "Mozilla/5.0 (compatible; feed-refinery; +https://github.com/mbologna/feed-refinery)"

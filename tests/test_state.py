@@ -17,6 +17,7 @@ from feed_refinery.state import (
     MAX_ATTEMPTS,
     TEASER,
     VERSION,
+    Decision,
     Entry,
     RssEntry,
     RssFeed,
@@ -177,10 +178,13 @@ def test_round_trip():
         b"[]",
         b'{"version": 99}',
         b'{"version": 6, "stories": {}, "feeds": {}, "digests": {}, "rss": {}}',
-        b'{"version": 8}',
-        b'{"version": 8, "stories": {}, "feeds": {}, "digests": {}, "rss": {"r.xml": {"sources": {}}}}',
-        b'{"version": 8, "stories": {}, "feeds": {}, "digests": {}, "rss": {"r.xml": {"sources": {"u": {"x": 2}}}}}',
-        b'{"version": 8, "stories": {"1": {"story": {}}}, "feeds": {}, "digests": {}, "rss": {}}',
+        b'{"version": 9}',
+        b'{"version": 9, "stories": {}, "feeds": {}, "digests": {}, "rss": {"r.xml": {"sources": {}}}}',
+        b'{"version": 9, "stories": {}, "feeds": {}, "digests": {}, "rss": {"r.xml": {"sources": {"u": {"x": 2}}}}}',
+        b'{"version": 9, "stories": {"1": {"story": {}}}, "feeds": {}, "digests": {}, "rss": {}}',
+        b'{"version": 9, "stories": {}, "feeds": {}, "digests": {}, "rss": {}}',
+        b'{"version": 10, "stories": {}, "feeds": {}, "digests": {}, "rss": {}, "feeds_ok": {}, '
+        b'"decisions": {"f.xml": {"1": {"link": "x"}}}}',
     ],
 )
 def test_malformed_state_is_rejected(raw):
@@ -917,18 +921,16 @@ def test_full_text_and_plain_feeds_fetch_their_own_way():
 def test_a_state_older_than_the_previous_version_starts_empty(tmp_path, capsys):
     path = tmp_path / "state.json"
     path.write_bytes(
-        State(feeds={"f.xml": {"1": NOW}}).to_json().replace(f'"version":{VERSION}'.encode(), b'"version":7')
+        State(feeds={"f.xml": {"1": NOW}}).to_json().replace(f'"version":{VERSION}'.encode(), b'"version":8')
     )
     assert load(str(path)) == State()
-    assert "state version 7" in capsys.readouterr().err
+    assert "state version 8" in capsys.readouterr().err
 
 
-def test_version_8_feeds_load_as_answered_when_they_last_listed_a_story():
-    state = State(stories={"1": Entry(story(1))}, feeds={"f.xml": {"1": NOW - HOUR, "2": NOW}, "g.xml": {}})
-    state.feeds_ok = {"f.xml": NOW + HOUR}
+def test_decisions_round_trip_and_a_version_9_state_loads_without_any():
+    state = State(feeds={"f.xml": {"1": NOW}}, feeds_ok={"f.xml": NOW})
+    state.decisions = {"f.xml": {"1": Decision("https://example.com/1", 1.5, "star", True, NOW)}}
     current = state.to_json()
-    assert State.from_json(current).feeds_ok == {"f.xml": NOW + HOUR}
-    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":8').replace(
-        b',"feeds_ok":{"f.xml":', b',"x":{"f.xml":'
-    )
-    assert State.from_json(old).feeds_ok == {"f.xml": NOW}
+    assert State.from_json(current) == state
+    old = current.replace(f'"version":{VERSION}'.encode(), b'"version":9').split(b',"decisions"')[0] + b"}"
+    assert State.from_json(old) == replace(state, decisions={})

@@ -1,10 +1,11 @@
-"""Publishing to Cloudflare Workers KV: the feeds, state.json and health.json, writing only what changed.
+"""Publishing to Cloudflare Workers KV: the feeds, state.json, labels.json and health.json, writing only what changed.
 
 The free plan allows 1,000 writes a day (reset at 00:00 UTC) for the whole
 account, shared with every other Worker that writes to KV. A build writes a
 feed only when its document changed, ignoring <lastBuildDate>, which changes
 every run; each key's metadata holds that hash, so one list request tells
-what changed. state.json and health.json are written on every run.
+what changed. state.json and health.json are written on every run, and
+labels.json when it changed.
 
 Each run spends within a budget: what the account has left today (from the
 GraphQL Analytics API, with CLOUDFLARE_ANALYTICS_TOKEN; else from the
@@ -34,7 +35,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import HEALTH_NAME, STATE_NAME, USER_AGENT
+from . import HEALTH_NAME, LABELS_NAME, STATE_NAME, USER_AGENT
 
 API = "https://api.cloudflare.com/client/v4"
 DAILY_WRITES = 1000  # the free plan's, for the whole account
@@ -282,6 +283,12 @@ def publish(kv: Kv, directory: Path, files: list[str], now: dt.datetime) -> Publ
                 deleted += 1
         kv.put(STATE_NAME, (state := (directory / STATE_NAME).read_bytes()), {"sha256": content_hash(state)})
         written += 1
+        # The labels change only when the build asked Feedly, at most every 2 hours.
+        if (labels_path := directory / LABELS_NAME).exists():
+            ledger = labels_path.read_bytes()
+            if stored.get(LABELS_NAME, {}).get("sha256") != (digest := content_hash(ledger)):
+                kv.put(LABELS_NAME, ledger, {"sha256": digest})
+                written += 1
         health = json.loads((directory / HEALTH_NAME).read_text(encoding="utf-8"))
         health["kv"] = {
             "day": today,

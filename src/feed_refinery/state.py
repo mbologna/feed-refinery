@@ -25,11 +25,11 @@ from .preview import Preview
 from .rss import Fetched, Item, Selection, canonical_link, dedup_key, keep, select
 from .source import Story
 
-# 9 added when each HN feed's query last answered; a version 8 file loads
-# with it as of the file's newest first-listed time. An older file starts an
-# empty state, which fetches every preview again.
-VERSION = 9
-READABLE = (8, 9)
+# 10 added each scored feed's decisions; a version 9 file loads without
+# any, and the items its feeds hold are scored on the next build. An older
+# file starts an empty state, which fetches every preview again.
+VERSION = 10
+READABLE = (9, 10)
 MAX_ATTEMPTS = 3  # preview fetches per story before giving up on it
 COMMENT_INTERVAL = 2 * 3600  # how often a listed story's top comment is looked up again
 RETRY_STATUSES = {408, 429}  # client errors worth another try; other 4xx won't change
@@ -109,6 +109,17 @@ class RssFeed:
 
 
 @dataclass
+class Decision:
+    """What a scored feed made of an item when it first saw it, kept so an item never changes feed or title."""
+
+    link: str  # the item's canonical link, which its label in the ledger shares
+    score: float | None  # None when there was no model yet
+    verdict: str  # "star", "plain" or "rest"
+    live: bool  # made with score = "on": the feed shows it; in shadow mode only measured
+    at: int  # Unix time
+
+
+@dataclass
 class State:
     stories: dict[str, Entry] = field(default_factory=dict)
     # Feed file -> story id -> Unix time the feed first listed the story.
@@ -119,6 +130,8 @@ class State:
     rss: dict[str, RssFeed] = field(default_factory=dict)
     # Feed file -> Unix time its query last answered: a feed whose query fails keeps its stories meanwhile.
     feeds_ok: dict[str, int] = field(default_factory=dict)
+    # Feed file -> item key (story id, or an RSS item's dedup key) -> what scoring made of it.
+    decisions: dict[str, dict[str, Decision]] = field(default_factory=dict)
 
     def to_json(self) -> bytes:
         data = {
@@ -155,6 +168,9 @@ class State:
                 }
                 for file, feed in self.rss.items()
             },
+            "decisions": {
+                file: {key: asdict(d) for key, d in decided.items()} for file, decided in self.decisions.items()
+            },
         }
         return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
@@ -181,13 +197,14 @@ class State:
                 f: {day: [str(sid) for sid in ids] for day, ids in days.items()} for f, days in data["digests"].items()
             }
             rss = {file: _rss_feed(feed) for file, feed in data["rss"].items()}
-            if version >= 9:
-                feeds_ok = {f: int(t) for f, t in data["feeds_ok"].items()}
-            else:  # each feed's query answered when it last listed a story
-                feeds_ok = {f: max(seen.values()) for f, seen in feeds.items() if seen}
+            feeds_ok = {f: int(t) for f, t in data["feeds_ok"].items()}
+            decisions = {
+                f: {key: Decision(**d) for key, d in decided.items()}
+                for f, decided in data.get("decisions", {}).items()
+            }
         except (AttributeError, KeyError, TypeError) as e:
             raise ValueError(f"malformed state: {e!r}") from e
-        return cls(stories, feeds, digests, rss, feeds_ok)
+        return cls(stories, feeds, digests, rss, feeds_ok, decisions)
 
 
 def _preview(data: dict | None) -> Preview | None:

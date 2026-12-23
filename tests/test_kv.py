@@ -289,3 +289,14 @@ def test_other_write_errors_still_fail_the_publish(tmp_path):
 
     with pytest.raises(KvError, match="HTTP 500$"):
         publish(Failing({}), build_dir(tmp_path, {"a.xml": doc("a")}), ["a.xml"], NOW)
+
+
+def test_the_labels_are_written_only_when_they_changed(tmp_path):
+    directory = build_dir(tmp_path, {"a.xml": doc("a")})
+    (directory / "labels.json").write_bytes(b'{"version": 1}')
+    namespace = FakeKv({"a.xml": (doc("a"), meta(doc("a")))})
+    publish(namespace, directory, ["a.xml"], NOW)
+    assert ("put", "labels.json") in namespace.calls
+    namespace.calls.clear()
+    publish(namespace, directory, ["a.xml"], NOW)
+    assert namespace.calls == [("put", "state.json"), ("put", "health.json")]
