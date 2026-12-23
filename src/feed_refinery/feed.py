@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import xml.etree.ElementTree as ET  # nosec B405 # parses only this site's own published feeds
+from collections.abc import Collection
 from email.utils import format_datetime, parsedate_to_datetime
 from html import escape
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ from .text import PARAGRAPH, excerpt, holds_all
 ATOM = "http://www.w3.org/2005/Atom"
 DC = "http://purl.org/dc/elements/1.1/"
 MEDIA = "http://search.yahoo.com/mrss/"
+STAR = "★ "  # in front of the title of an item a scored feed expects you to save (classify.py)
 for prefix, uri in (("atom", ATOM), ("dc", DC), ("media", MEDIA)):
     ET.register_namespace(prefix, uri)
 
@@ -212,19 +214,22 @@ def render_digest(digest: Digest, days: list[tuple[dt.date, list[Entry]]], feed_
     return _document(rss)
 
 
-def render_feed(feed: Feed, items: list[tuple[Entry, int]], feed_url: str, now: dt.datetime) -> bytes:
+def render_feed(
+    feed: Feed, items: list[tuple[Entry, int]], feed_url: str, now: dt.datetime, starred: Collection[str] = ()
+) -> bytes:
     """The feed document. items pairs each entry with when the feed first listed it, newest first.
 
     pubDate is that first-listed time, not the story's age: a story that
     crosses min_points a day after it was posted is news to this feed now, and
-    a reader sorting by date should show it at the top.
+    a reader sorting by date should show it at the top. The stories whose id
+    is in starred get STAR in front of their title.
     """
     description = f"{feed.title}, with each linked page's image and excerpt"
     rss, channel = _channel(feed, description, feed_url, now)
     for entry, first_seen in items:
         story = entry.story
         item = ET.SubElement(channel, "item")
-        ET.SubElement(item, "title").text = story.title
+        ET.SubElement(item, "title").text = (STAR if story.id in starred else "") + story.title
         ET.SubElement(item, "link").text = story.url or story.comments_url
         ET.SubElement(item, "description").text = item_html(entry, int(now.timestamp()))
         ET.SubElement(item, "comments").text = story.comments_url
@@ -280,8 +285,13 @@ def distinct(categories: tuple[str, ...]) -> list[str]:
     return list(seen.values())
 
 
-def render_rss_feed(feed: Rss, entries: list[RssEntry], feed_url: str, now: dt.datetime) -> bytes:
-    """An RSS feed's document, entries newest first. Items keep the source's title, link, guid, date and categories."""
+def render_rss_feed(
+    feed: Rss, entries: list[RssEntry], feed_url: str, now: dt.datetime, starred: Collection[str] = ()
+) -> bytes:
+    """An RSS feed's document, entries newest first. Items keep the source's title, link, guid, date and categories.
+
+    The items whose guid is in starred get STAR in front of their title.
+    """
     description = f"{feed.title}, from {', '.join(feed.sources)}"
     if feed.full_text:
         description += ", with each article's image and full text"
@@ -291,7 +301,7 @@ def render_rss_feed(feed: Rss, entries: list[RssEntry], feed_url: str, now: dt.d
     for entry in entries:
         source = entry.item
         item = ET.SubElement(channel, "item")
-        ET.SubElement(item, "title").text = source.title
+        ET.SubElement(item, "title").text = (STAR if source.guid in starred else "") + source.title
         if source.link:
             ET.SubElement(item, "link").text = source.link
         ET.SubElement(item, "description").text = rss_item_html(entry)

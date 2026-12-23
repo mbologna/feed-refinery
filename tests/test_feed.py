@@ -543,3 +543,12 @@ def test_rss_item_shows_the_full_text_instead_of_the_excerpt_and_reading_time():
 def test_full_text_feeds_say_so():
     _, root = render_rss([], replace(NEWS_SAMPLE, full_text=True))
     assert root.findtext("channel/description").endswith(", with each article's image and full text")
+
+
+def test_starred_items_get_a_star_in_front_of_their_title():
+    hn = render_feed(FEED, [(Entry(story(id="1")), 0), (Entry(story(id="2")), 0)], "u", NOW, starred={"2"})
+    assert [i.findtext("title")[:2] for i in ET.fromstring(hn).iter("item")] == ["Ru", "★ "]
+    other = rss_item(guid="g2", link="https://www.newssite.example/2")
+    doc = render_rss_feed(NEWS_SAMPLE, [RssEntry(rss_item(), 0), RssEntry(other, 0)], "u", NOW, starred={"g2"})
+    titles = [i.findtext("title") for i in ET.fromstring(doc).iter("item")]
+    assert not titles[0].startswith("★") and titles[1].startswith("★ Cosa dice")

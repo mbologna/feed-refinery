@@ -759,3 +759,122 @@ def test_kv_publish_without_credentials_fails(tmp_path, monkeypatch, capsys):
     assert cli.main(["kv-publish", str(tmp_path), "--config", str(config)]) == 1
     assert "publish failed: set CLOUDFLARE_ACCOUNT_ID" in capsys.readouterr().err
     assert cli.main(["kv-get", "state.json", str(tmp_path / "x")]) == 1
+
+
+SCORED_CONFIG = """
+[[feed]]
+file = "best.xml"
+title = "Best"
+tags = "story"
+min_points = 100
+score = "on"
+star_top = 0.3
+rest_below = 0.5
+rest_file = "best-rest.xml"
+"""
+FEEDLY = "https://cloud.feedly.com/v3"
+
+
+def feedly_entry(n: int, title: str, saved: bool, at: int) -> dict:
+    tags = [{"id": "user/u1/tag/global.read"}] + ([{"id": "user/u1/tag/global.saved"}] if saved else [])
+    return {
+        "title": title,
+        "alternate": [{"href": f"https://example.com/old{n}"}],
+        "origin": {"streamId": f"feed/{PAGE}best.xml?token=feed-secret"},
+        "tags": tags,
+        "actionTimestamp": at * 1000,
+    }
+
+
+def test_scored_feeds_star_and_move_items_once_they_have_labels(tmp_path, web, capsys, monkeypatch):
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    t = int(now.timestamp())
+    config = tmp_path / "feeds.toml"
+    config.write_text(SCORED_CONFIG)
+    # What you read in Feedly: saved kernel stories, unsaved football and weather ones.
+    titles = (
+        [("Linux kernel", True)] * 10
+        + [("Linux kernel Rust", True)] * 10
+        + [("Football match report", False)] * 20
+        + [("Weather", False)] * 10
+    )
+    read = [feedly_entry(n, title, saved, t - 1000 - n) for n, (title, saved) in enumerate(titles)]
+    web.json(FEEDLY + "/profile", {"id": "u1"})
+    web.json(FEEDLY + "/streams/contents?streamId=user%2Fu1%2Ftag%2Fglobal.read", {"items": read})
+    web.json(FEEDLY + "/streams/contents?streamId=user%2Fu1%2Ftag%2Fglobal.saved", {"items": []})
+    monkeypatch.setenv("FEEDLY_TOKEN", "feedly-secret")
+    web.json(API + "search_by_date?", {"hits": [hit(1, "Linux kernel Rust", points=150, created=t - 600)]})
+    web.html("https://example.com/1", OG.format(n=1))
+    web.json(FIREBASE + "item/", {"kids": []})
+    out = tmp_path / "public"
+
+    assert build(config, out, "--previous-state", "") == 0
+    ledger = (out / "labels.json").read_bytes()
+    assert b"secret" not in ledger and b'"best.xml"' in ledger
+    health = json.loads((out / "health.json").read_text())
+    assert health["labels"] == {"ok": True, "last_ok": t, "error": None, "saved": 20, "read": 30}
+    assert health["classify"] is None  # too few labels to hold some out
+    # The first scoring only measures: readers already have the feed's items.
+    assert [i.findtext("title") for i in items_of(out / "best.xml")] == ["Linux kernel Rust"]
+    assert health["feeds"]["best.xml"]["score"]["mode"] == "on"
+    assert health["feeds"]["best.xml"]["score"]["starred"] == 0
+    assert items_of(out / "best-rest.xml") == []
+    assert "https://site.example/best-rest.xml" in (out / "index.html").read_text()
+
+    # An hour later, two new stories: both decided, and shown so. Feedly isn't asked again yet.
+    web.requests.clear()
+    hits = [
+        hit(1, "Linux kernel Rust", points=150, created=t - 600),
+        hit(2, "Linux kernel Rust", points=150, created=t - 60),
+        hit(3, "Football match report", points=150, created=t - 60),
+    ]
+    web.json(API + "search_by_date?", {"hits": hits})
+    for n in (2, 3):
+        web.html(f"https://example.com/{n}", OG.format(n=n))
+    assert build(config, out, "--page-url", PAGE) == 0
+    assert not any(r.startswith(FEEDLY) for r in web.requests)
+    titles_now = {i.findtext("guid").rsplit("=", 1)[1]: i.findtext("title") for i in items_of(out / "best.xml")}
+    assert titles_now == {"1": "Linux kernel Rust", "2": "★ Linux kernel Rust"}
+    assert [i.findtext("title") for i in items_of(out / "best-rest.xml")] == ["Football match report"]
+    health = json.loads((out / "health.json").read_text())
+    assert health["feeds"]["best.xml"]["score"]["starred"] == 1
+    assert health["feeds"]["best.xml"]["score"]["rest"] == 1
+    capsys.readouterr()
+
+    # A rejected token: the labels are kept and health says so.
+    web.status(FEEDLY + "/profile", 401)
+    (out / "labels.json").write_bytes(ledger.replace(b'"user":"u1"', b'"user":null'))
+    later = ["build", "--config", str(config), "--output-dir", str(out), "--page-url", PAGE, "--quiet"]
+    monkeypatch.setattr(cli.labels, "REFRESH", 0)
+    assert cli.main(later) == 0
+    quiet = capsys.readouterr().out
+    assert "labels not ok (auth): 20 saved, 30 read" in quiet
+    assert "secret" not in quiet
+    assert json.loads((out / "health.json").read_text())["labels"]["error"] == "auth"
+
+
+def test_a_scored_rss_feed_has_a_rest_feed_and_health_without_labels(tmp_path, web, monkeypatch):
+    monkeypatch.delenv("FEEDLY_TOKEN", raising=False)
+    config = tmp_path / "feeds.toml"
+    config.write_text(
+        '[[rss]]\nfile = "r.xml"\ntitle = "R"\nsource = "https://gone.example/feed"\n'
+        'score = "on"\nrest_below = 0.5\nrest_file = "r-rest.xml"\n'
+    )
+    web.status("https://gone.example/feed", 404)
+    out = tmp_path / "out"
+    cli.build(config, out, PAGE, "", dt.datetime(2026, 11, 23, tzinfo=dt.UTC))
+    health = json.loads((out / "health.json").read_text())
+    assert health["rss"]["r.xml"]["score"] == {
+        "mode": "on",
+        "starred": 0,
+        "rest": 0,
+        "judged": 0,
+        "saves": 0,
+        "star_precision": None,
+        "star_recall": None,
+        "rest_lost_saves": None,
+    }
+    assert "labels" not in health and health["classify"] is None
+    assert not (out / "labels.json").exists()
+    assert items_of(out / "r-rest.xml") == []
+    assert ET.parse(out / "r-rest.xml").getroot().findtext("channel/title") == "R: the rest"

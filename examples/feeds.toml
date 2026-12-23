@@ -148,11 +148,22 @@ exclude_titles = ['(?i)\bwebinar\b']
 exclude_text = ['(?i)\bsponsored by\b']
 
 # A link aggregator without the stories the Hacker News feeds above carried.
+# Its likely saves get a star, and the bottom third by score moves to
+# links-rest.xml. Scoring needs FEEDLY_TOKEN: see the README's Save prediction.
+#
+#   score       "off" (default), "shadow" (measure only) or "on"
+#   star_top    the share of items, by score, that get a star (default 0.2)
+#   rest_below  the share moved to rest_file (default 0)
+#   rest_file   the rest feed's file
 [[rss]]
 file = "links.xml"
 title = "Links, minus HN"
 source = "https://links.example.org/top.rss"
 exclude_on_hacker_news = true
+score = "on"
+star_top = 0.15
+rest_below = 0.3
+rest_file = "links-rest.xml"
 
 # A blog with no feed whose page reads its posts from a JSON API.
 [[rss]]

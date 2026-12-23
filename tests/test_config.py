@@ -387,3 +387,44 @@ def test_rss_full_text_flag():
         parse(RSS + 'source = "https://a.example/"\nfull_text = true\nenrich = false\n')
     with pytest.raises(ConfigError, match="full_text must be true or false"):
         parse(RSS + 'source = "https://a.example/"\nfull_text = "yes"\n')
+
+
+def test_scoring_keys_and_rest_files():
+    conf = parse(
+        '[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\nscore = "on"\nstar_top = 0.1\nrest_below = 0.5\n'
+        'rest_file = "a-rest.xml"\n'
+        '[[rss]]\nfile = "b.xml"\ntitle = "B"\nsource = "https://b.example/feed"\nscore = "shadow"\nstar_top = 0\nrest_below = 1\n'
+        '[[rss]]\nfile = "c.xml"\ntitle = "C"\nsource = "https://c.example/feed"\n'
+    )
+    (feed,), (b, c) = conf.feeds, conf.rss
+    assert (feed.score, feed.star_top, feed.rest_below, feed.rest_file) == ("on", 0.1, 0.5, "a-rest.xml")
+    assert feed.rest_title == "A: the rest"
+    assert (b.score, b.rest_below, b.rest_file) == ("shadow", 1.0, None)
+    assert (c.score, c.rest_file) == ("off", None)
+    assert conf.files == ["a.xml", "b.xml", "c.xml", "a-rest.xml"]
+    assert conf.scored == [feed, b]
+
+
+TABLE = '[[feed]]\nfile = "a.xml"\ntitle = "A"\ntags = "story"\n'
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ('score = "yes"', "score must be one of: 'off', 'shadow', 'on'"),
+        ("star_top = 1.5", "star_top must be a number from 0 to 1"),
+        ("rest_below = true", "rest_below must be a number from 0 to 1"),
+        ("star_top = 0.6\nrest_below = 0.5", "star_top and rest_below add up to more than 1"),
+        ('score = "on"\nrest_below = 0.5', "rest_below needs rest_file"),
+        ('rest_file = "a.xml"', "a.xml is already used by another feed"),
+        ('rest_file = "Rest.xml"', "file must be a lowercase name ending in .xml"),
+    ],
+)
+def test_bad_scoring_keys_fail_with_a_message(extra, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        parse(TABLE + extra + "\n")
+
+
+def test_a_rest_file_cant_be_another_feeds_file():
+    with pytest.raises(ConfigError, match="b.xml is already used by another feed"):
+        parse(TABLE + 'rest_file = "b.xml"\n[[rss]]\nfile = "b.xml"\ntitle = "B"\nsource = "https://b.example/f"\n')

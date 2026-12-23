@@ -150,13 +150,18 @@ jobs:
           version: "0.13.15"
           python-version: "3.15"
 
-      - name: Read the previous state
-        run: uv run --locked --no-dev feed-refinery kv-get state.json previous-state.json
+      - name: Read the previous state and labels
+        run: |
+          uv run --locked --no-dev feed-refinery kv-get state.json previous-state.json
+          uv run --locked --no-dev feed-refinery kv-get labels.json previous-labels.json
 
       - name: Build
+        env:
+          # Read only: what was saved and read in Feedly, for the scored feeds.
+          FEEDLY_TOKEN: ${{ secrets.FEEDLY_TOKEN }}
         run: >-
           uv run --locked --no-dev feed-refinery build --quiet --config config/feeds.toml
-          --previous-state previous-state.json --output-dir public
+          --previous-state previous-state.json --previous-labels previous-labels.json --output-dir public
 
       - name: Publish to KV
         run: uv run --locked --no-dev feed-refinery kv-publish public --config config/feeds.toml
