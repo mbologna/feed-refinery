@@ -878,3 +878,24 @@ def test_a_scored_rss_feed_has_a_rest_feed_and_health_without_labels(tmp_path, w
     assert not (out / "labels.json").exists()
     assert items_of(out / "r-rest.xml") == []
     assert ET.parse(out / "r-rest.xml").getroot().findtext("channel/title") == "R: the rest"
+
+
+def test_a_source_token_comes_from_the_environment_and_stays_out_of_the_log(tmp_path, web, capsys, monkeypatch):
+    config = tmp_path / "feeds.toml"
+    config.write_text(
+        '[[rss]]\nfile = "r.xml"\ntitle = "R"\nsource = "https://private.example/feed?token=${SOURCE_TOKEN}"\n'
+        "enrich = false\n"
+    )
+    monkeypatch.delenv("SOURCE_TOKEN", raising=False)
+    now = dt.datetime(2026, 11, 23, tzinfo=dt.UTC)
+    cli.build(config, tmp_path / "unset", PAGE, "", now)
+    assert "r.xml: https://private.example/feed?token=${SOURCE_TOKEN}: LookupError: set SOURCE_TOKEN" in (
+        capsys.readouterr().out
+    )
+    monkeypatch.setenv("SOURCE_TOKEN", "s3cret")
+    web.feed("https://private.example/feed?token=s3cret", (FIXTURES / "atom.xml").read_bytes())
+    cli.build(config, tmp_path / "out", PAGE, "", now)
+    log = capsys.readouterr().out
+    assert web.requests == ["https://private.example/feed?token=s3cret"]
+    assert "s3cret" not in log and "s3cret" not in (tmp_path / "out" / "state.json").read_text()
+    assert items_of(tmp_path / "out" / "r.xml")

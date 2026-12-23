@@ -159,6 +159,8 @@ jobs:
         env:
           # Read only: what was saved and read in Feedly, for the scored feeds.
           FEEDLY_TOKEN: ${{ secrets.FEEDLY_TOKEN }}
+          # A private source's token, for ${SOURCE_TOKEN} in a feeds.toml source URL.
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
         run: >-
           uv run --locked --no-dev feed-refinery build --quiet --config config/feeds.toml
           --previous-state previous-state.json --previous-labels previous-labels.json --output-dir public

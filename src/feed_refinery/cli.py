@@ -63,7 +63,7 @@ def fetch_rss(feeds: list[config.Rss], current: state.State) -> dict[str, dict[s
             key = (url, etag, modified, feed.json)
             if key not in shared:
                 try:
-                    shared[key] = rss.fetch(url, etag, modified, feed.json)
+                    shared[key] = rss.fetch(config.expand(url), etag, modified, feed.json)
                 # Any error: the source keeps the items it had while the others refresh.
                 except Exception as e:
                     shared[key] = e

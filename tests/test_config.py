@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from feed_refinery.config import ConfigError, Digest, Feed, JsonFields, Rss, load, parse
+from feed_refinery.config import ConfigError, Digest, Feed, JsonFields, Rss, expand, load, parse
 
 EXAMPLE_CONFIG = Path(__file__).parent.parent / "examples" / "feeds.toml"
 
@@ -428,3 +428,19 @@ def test_bad_scoring_keys_fail_with_a_message(extra, message):
 def test_a_rest_file_cant_be_another_feeds_file():
     with pytest.raises(ConfigError, match="b.xml is already used by another feed"):
         parse(TABLE + 'rest_file = "b.xml"\n[[rss]]\nfile = "b.xml"\ntitle = "B"\nsource = "https://b.example/f"\n')
+
+
+def test_sources_take_source_placeholders_only(monkeypatch):
+    table = '[[rss]]\nfile = "r.xml"\ntitle = "R"\nsource = "https://r.example/feed?token=${SOURCE_TOKEN}"\n'
+    (feed,) = parse(table).rss
+    assert feed.sources == ("https://r.example/feed?token=${SOURCE_TOKEN}",)
+    monkeypatch.delenv("SOURCE_TOKEN", raising=False)
+    with pytest.raises(LookupError, match=r"^set SOURCE_TOKEN$"):
+        expand(feed.sources[0])
+    monkeypatch.setenv("SOURCE_TOKEN", "s3cret")
+    assert expand(feed.sources[0]) == "https://r.example/feed?token=s3cret"
+    assert expand("https://plain.example/feed") == "https://plain.example/feed"
+    with pytest.raises(
+        ConfigError, match=r"rss #1: a source can name only \$\{SOURCE_…\} variables, not \$\{FEEDLY_TOKEN\}"
+    ):
+        parse(table.replace("SOURCE_TOKEN", "FEEDLY_TOKEN"))

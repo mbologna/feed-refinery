@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -13,6 +14,11 @@ from urllib.parse import urljoin, urlsplit
 from . import STATE_NAME
 
 FILE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\.xml$")
+# ${SOURCE_…} in a source URL: a secret the build's environment holds, such as
+# a private feed's token, so feeds.toml never carries it. Only SOURCE_ names,
+# so a feed list can't send the build's other secrets to a site.
+PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
+SOURCE_VAR = re.compile(r"^SOURCE_[A-Z0-9_]+$")
 
 
 class ConfigError(ValueError):
@@ -329,6 +335,26 @@ MAX_RSS_ITEMS = 1000
 MAX_KEEP_DAYS = 365
 
 
+def expand(url: str) -> str:
+    """A source URL with each ${SOURCE_…} replaced by that environment variable. Raises LookupError, naming the
+    variable and never its value, when one is unset."""
+
+    def value(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if not os.environ.get(name):
+            raise LookupError(f"set {name}")
+        return os.environ[name]
+
+    return PLACEHOLDER.sub(value, url)
+
+
+def _check_placeholders(where: str, sources: list[str]) -> None:
+    for source in sources:
+        for name in PLACEHOLDER.findall(source):
+            if not SOURCE_VAR.match(name):
+                raise ConfigError(f"{where}: a source can name only ${{SOURCE_…}} variables, not ${{{name}}}")
+
+
 def _web_url(value: object) -> bool:
     return isinstance(value, str) and value.startswith(("http://", "https://")) and len(value) > len("https://")
 
@@ -376,6 +402,7 @@ def _parse_rss(where: str, table: dict, used: list[str]) -> Rss:
             raise ConfigError(f"{where}: sources must be a non-empty list of http or https URLs")
         if len(set(sources)) < len(sources):
             raise ConfigError(f"{where}: sources lists a URL twice")
+    _check_placeholders(where, sources)
     options: dict = {}
     for key in RSS_WORDS:
         if key in table:
