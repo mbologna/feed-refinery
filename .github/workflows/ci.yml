@@ -42,7 +42,7 @@ permissions:
 jobs:
   python:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.build_only) }}
-    uses: mbologna/.github/.github/workflows/python-ci.yml@1e363b8502ae68a7b060e015d126242d1b2d4c88 # main
+    uses: mbologna/.github/.github/workflows/python-ci.yml@6e2d7fa5cdc8a1ba34b7008c8da05557a3ff040c # main
     with:
       python_version: "3.15"
       enable_codecov: false
@@ -104,7 +104,7 @@ jobs:
     # contents: push the tag and create the Release.
     permissions:
       contents: write
-    uses: mbologna/.github/.github/workflows/auto-release.yml@1e363b8502ae68a7b060e015d126242d1b2d4c88 # main
+    uses: mbologna/.github/.github/workflows/auto-release.yml@6e2d7fa5cdc8a1ba34b7008c8da05557a3ff040c # main
     with:
       strategy: conventional
       dispatch_tag_build: false
